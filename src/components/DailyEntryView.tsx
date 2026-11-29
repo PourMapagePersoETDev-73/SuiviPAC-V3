@@ -30,6 +30,7 @@ import {
   addDaysIso,
   computeDay,
   computeDayExtra,
+  computeSeasonEquivGaz,
   fmtDateFr,
   fmtShortDateFr,
   frNum,
@@ -47,6 +48,7 @@ import {
   AnnualSavingsGauge,
   DayComparisonChart,
   ExtraComparisonChart,
+  SeasonEquivGazChart,
 } from './Charts';
 import { ChartZoomButton, ChartZoomModal } from './ChartZoomModal';
 
@@ -127,7 +129,9 @@ export function DailyEntryView({
     savedEntry ? 'idle' : 'unsaved'
   );
   const [awaitingExcelForReveal, setAwaitingExcelForReveal] = useState(false);
-  const [zoomedChart, setZoomedChart] = useState<'comparison' | 'gauge' | 'extra' | null>(null);
+  const [zoomedChart, setZoomedChart] = useState<
+    'comparison' | 'gauge' | 'extra' | 'extra_season' | null
+  >(null);
   const [aboTtcInput, setAboTtcInput] = useState<string>(() => {
     try {
       return localStorage.getItem('suivi_pac_extra_abo_ttc_v1') || '0,99';
@@ -252,6 +256,11 @@ export function DailyEntryView({
     computed,
     extraAboTtc,
   ]);
+
+  const seasonEquivGaz = React.useMemo(() => {
+    const sinceIso = model.kpi.hy0 || '2026-09-15';
+    return computeSeasonEquivGaz(reference, model, sinceIso, extraAboTtc);
+  }, [reference, model, extraAboTtc]);
 
   const estimatedEdfEur = React.useMemo(() => {
     if (!parsedEntry.entry) return null;
@@ -1010,7 +1019,7 @@ export function DailyEntryView({
           )}
         </section>
 
-        {extraAnalysis && (
+        {(extraAnalysis || seasonEquivGaz.ready) && (
           <section className="rounded-xl border border-slate-200 bg-white p-6">
             <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-100">
               <div>
@@ -1019,7 +1028,7 @@ export function DailyEntryView({
                   Extra — Extrapolation à température équivalente
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Comparatif jour / jour uniquement (non pris en compte dans les autres suivis) · montants TTC
+                  Comparatif à température réelle (non pris en compte dans les autres suivis) · montants TTC
                 </p>
               </div>
 
@@ -1060,11 +1069,13 @@ export function DailyEntryView({
               </div>
             </div>
 
-            {!extraAnalysis.ready ? (
+            {extraAnalysis && !extraAnalysis.ready && (
               <p className="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-4 py-3 text-xs text-slate-500">
                 {extraAnalysis.reason}
               </p>
-            ) : (
+            )}
+
+            {extraAnalysis && extraAnalysis.ready && (
               <>
                 <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-5">
                   <div>
@@ -1154,6 +1165,82 @@ export function DailyEntryView({
                 </div>
               </>
             )}
+
+            {seasonEquivGaz.ready && (
+              <div
+                className={
+                  extraAnalysis
+                    ? 'mt-6 pt-5 border-t border-slate-100'
+                    : 'mt-4'
+                }
+              >
+                <div className="flex items-start justify-between gap-2 mb-3">
+                  <div>
+                    <h4 className="text-sm font-semibold text-slate-900">
+                      Depuis le {fmtDateFr(seasonEquivGaz.sinceIso)} — Réel PAC vs équivalent gaz à température équivalente
+                    </h4>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Comparatif jour par jour selon la température réelle de chaque journée (hors N-1 calendaire)
+                    </p>
+                  </div>
+                  <ChartZoomButton onClick={() => setZoomedChart('extra_season')} />
+                </div>
+
+                <div className="mb-4 grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-lg border border-slate-100 bg-slate-50/70 px-4 py-3">
+                  <div>
+                    <div className="text-xs text-slate-500">
+                      Réel PAC ({seasonEquivGaz.daysCompared} j)
+                    </div>
+                    <div className="mt-0.5 text-lg font-bold font-mono-num text-slate-900">
+                      {frNum(seasonEquivGaz.totalReelEur, 2)} €
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono-num">
+                      T° moy. {frNum(seasonEquivGaz.avgTemp, 1)} °C
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs text-slate-500">
+                      Équivalent gaz (même T°)
+                    </div>
+                    <div className="mt-0.5 text-lg font-bold font-mono-num text-slate-900">
+                      {frNum(seasonEquivGaz.totalGazEquivEur, 2)} €
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono-num">
+                      {seasonEquivGaz.daysCheaper}/{seasonEquivGaz.daysCompared} j moins chers qu’au gaz
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs text-slate-500">
+                      Économie à météo égale
+                    </div>
+                    <div
+                      className={`mt-0.5 text-lg font-bold font-mono-num ${
+                        seasonEquivGaz.totalEcoEur >= 0
+                          ? 'text-emerald-700'
+                          : 'text-red-700'
+                      }`}
+                    >
+                      {frNum(seasonEquivGaz.totalEcoEur, 2, true)} €
+                    </div>
+                    {seasonEquivGaz.totalEcoPct !== null && (
+                      <div
+                        className={`text-[11px] font-medium font-mono-num ${
+                          seasonEquivGaz.totalEcoEur >= 0
+                            ? 'text-emerald-700'
+                            : 'text-red-700'
+                        }`}
+                      >
+                        {frNum(-seasonEquivGaz.totalEcoPct * 100, 1, true)} % vs gaz à même T°
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <SeasonEquivGazChart analysis={seasonEquivGaz} />
+              </div>
+            )}
           </section>
         )}
       </div>
@@ -1168,6 +1255,8 @@ export function DailyEntryView({
             ? 'Objectif économies de l’année'
             : zoomedChart === 'extra' && extraAnalysis?.ready
             ? `Extra — Comparatif à ${frNum(extraAnalysis.tempToday, 1)} °C (€ TTC)`
+            : zoomedChart === 'extra_season' && seasonEquivGaz.ready
+            ? `Extra — Depuis le ${fmtDateFr(seasonEquivGaz.sinceIso)} vs équivalent gaz à T° égale`
             : ''
         }
       >
@@ -1181,6 +1270,9 @@ export function DailyEntryView({
         )}
         {zoomedChart === 'extra' && extraAnalysis?.ready && (
           <ExtraComparisonChart extra={extraAnalysis} />
+        )}
+        {zoomedChart === 'extra_season' && seasonEquivGaz.ready && (
+          <SeasonEquivGazChart analysis={seasonEquivGaz} />
         )}
       </ChartZoomModal>
     </div>

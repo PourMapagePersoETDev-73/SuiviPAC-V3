@@ -1068,6 +1068,271 @@ export function computeDayExtra(
   };
 }
 
+export interface SeasonEquivGazPoint {
+  date: string;
+  temp: number;
+  reelEur: number;
+  gazEquivEur: number;
+  gazEquivKwh: number | null;
+  diffEur: number; // reel - gazEquiv (<0 = économie)
+  ecoEur: number;  // gazEquiv - reel (>0 = économie)
+  cumulReelEur: number;
+  cumulGazEquivEur: number;
+  cumulEcoEur: number;
+}
+
+export interface SeasonEquivGazAnalysis {
+  ready: boolean;
+  reason?: string;
+  sinceIso: string;
+  daysTotal: number;
+  daysCompared: number;
+  daysCheaper: number;
+  avgTemp: number | null;
+  totalReelEur: number;
+  totalGazEquivEur: number;
+  totalEcoEur: number;
+  totalEcoPct: number | null;
+  totalGazEquivKwh: number | null;
+  histSampleSize: number;
+  points: SeasonEquivGazPoint[];
+}
+
+export function computeSeasonEquivGaz(
+  ref: ReferenceData,
+  model: PacModel,
+  sinceIso = '2026-09-15',
+  aboTtc = 0.99
+): SeasonEquivGazAnalysis {
+  const safeAbo = Number.isFinite(aboTtc) && aboTtc >= 0 ? aboTtc : 0.99;
+  const P = ref.params;
+  const effectiveSince = sinceIso || '2026-09-15';
+
+  const seasonDays = model.days.filter(
+    (d) => d.date >= effectiveSince && d.depense !== null && Number.isFinite(d.depense)
+  );
+
+  // 1. Points historiques avant PAC (N-1, N-2, N-3) avec température et coût gaz+élec
+  const n1Start = P.start ? edateIso(P.start, -12) : addDaysIso(effectiveSince, -365);
+  const histPoints: Array<{
+    date: string;
+    temp: number;
+    cost: number;
+    gazKwh: number | null;
+    isN1: boolean;
+  }> = [];
+
+  for (const [dIso, t] of Object.entries(ref.meteo)) {
+    if (!Number.isFinite(t)) continue;
+    if (P.start && dIso >= P.start) continue;
+
+    let cost: number | null = null;
+    if (dIso in ref.n1_total && Number.isFinite(ref.n1_total[dIso])) {
+      cost = ref.n1_total[dIso];
+    } else if (
+      dIso in ref.enedis &&
+      dIso in ref.gaz &&
+      Number.isFinite(ref.enedis[dIso]) &&
+      Number.isFinite(ref.gaz[dIso])
+    ) {
+      cost = ref.enedis[dIso] * P.pe + P.abo + ref.gaz[dIso] * P.pg + P.abg;
+    }
+
+    const gazKwh =
+      dIso in ref.gaz && Number.isFinite(ref.gaz[dIso]) ? ref.gaz[dIso] : null;
+
+    if (cost !== null && Number.isFinite(cost)) {
+      const isN1 = P.start ? dIso >= n1Start && dIso < P.start : dIso in ref.n1_total;
+      histPoints.push({ date: dIso, temp: t, cost, gazKwh, isN1 });
+    }
+  }
+
+  if (histPoints.length === 0) {
+    return {
+      ready: false,
+      reason:
+        'Importez vos archives météo et gaz (Excel) pour calculer l’équivalent gaz à température équivalente.',
+      sinceIso: effectiveSince,
+      daysTotal: seasonDays.length,
+      daysCompared: 0,
+      daysCheaper: 0,
+      avgTemp: null,
+      totalReelEur: 0,
+      totalGazEquivEur: 0,
+      totalEcoEur: 0,
+      totalEcoPct: null,
+      totalGazEquivKwh: null,
+      histSampleSize: 0,
+      points: [],
+    };
+  }
+
+  const n1Points = histPoints.filter((p) => p.isN1);
+
+  // Régression DJU de repli pour les températures extrêmes sans assez d'archives proches
+  const fitDju = (
+    pts: Array<{ temp: number; val: number }>
+  ): { base: number; slope: number } | null => {
+    if (pts.length < 8) return null;
+    const xs = pts.map((p) => djuOf(p.temp));
+    const ys = pts.map((p) => p.val);
+    const meanX = mean(xs)!;
+    const meanY = mean(ys)!;
+    let sxx = 0;
+    let sxy = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const dx = xs[i] - meanX;
+      sxx += dx * dx;
+      sxy += dx * (ys[i] - meanY);
+    }
+    if (sxx <= 4) return null;
+    const slope = sxy / sxx;
+    if (slope <= 0.02) return null;
+    const clampedSlope = Math.min(20, slope);
+    const base = Math.max(0, meanY - clampedSlope * meanX);
+    return { base, slope: clampedSlope };
+  };
+
+  const slopePool = n1Points.length >= 30 ? n1Points : histPoints;
+  const costDjuModel = fitDju(slopePool.map((p) => ({ temp: p.temp, val: p.cost })));
+  const gazKwhDjuModel = fitDju(
+    histPoints
+      .filter((p) => p.gazKwh !== null)
+      .map((p) => ({ temp: p.temp, val: p.gazKwh! }))
+  );
+  const minPrePacFloor = safeAbo + P.abg;
+
+  const estimateAtTemp = (temp: number): { eur: number | null; kwh: number | null } => {
+    const weightedAvg = (
+      hits: typeof histPoints,
+      scale: number,
+      preferN1: boolean
+    ): { eur: number; kwh: number | null } => {
+      let sumW = 0;
+      let sumEur = 0;
+      let sumWKwh = 0;
+      let sumKwh = 0;
+      for (const p of hits) {
+        const distW = Math.max(0.08, 1 - Math.abs(p.temp - temp) / scale);
+        const w = distW * (preferN1 && p.isN1 ? 1.25 : 1);
+        sumW += w;
+        sumEur += w * p.cost;
+        if (p.gazKwh !== null) {
+          sumWKwh += w;
+          sumKwh += w * p.gazKwh;
+        }
+      }
+      return {
+        eur: sumEur / sumW,
+        kwh: sumWKwh > 0 ? sumKwh / sumWKwh : null,
+      };
+    };
+
+    const n1Tight = n1Points.filter((p) => Math.abs(p.temp - temp) <= 0.8);
+    if (n1Tight.length >= 3) {
+      return weightedAvg(n1Tight, 1.2, false);
+    }
+
+    const allMid = histPoints.filter((p) => Math.abs(p.temp - temp) <= 1.0);
+    if (allMid.length >= 3) {
+      return weightedAvg(allMid, 1.4, true);
+    }
+
+    const allWide = histPoints.filter((p) => Math.abs(p.temp - temp) <= 1.8);
+    if (allWide.length >= 2) {
+      return weightedAvg(allWide, 2.2, true);
+    }
+
+    const dju = djuOf(temp);
+    const eur = costDjuModel
+      ? Math.max(minPrePacFloor, costDjuModel.base + costDjuModel.slope * dju)
+      : allWide.length === 1
+      ? allWide[0].cost
+      : null;
+    const kwh = gazKwhDjuModel
+      ? Math.max(0, gazKwhDjuModel.base + gazKwhDjuModel.slope * dju)
+      : null;
+    return { eur, kwh };
+  };
+
+  const points: SeasonEquivGazPoint[] = [];
+  let cumulReel = 0;
+  let cumulGaz = 0;
+  let totalKwh = 0;
+  let kwhDays = 0;
+  let daysCheaper = 0;
+
+  for (const d of seasonDays) {
+    if (d.entry.temp === null || !Number.isFinite(d.entry.temp)) continue;
+    const est = estimateAtTemp(d.entry.temp);
+    if (est.eur === null || !Number.isFinite(est.eur)) continue;
+
+    const reelEur = d.depense!;
+    const gazEquivEur = est.eur;
+    const diffEur = reelEur - gazEquivEur;
+    const ecoEur = gazEquivEur - reelEur;
+
+    if (reelEur <= gazEquivEur) daysCheaper++;
+    cumulReel += reelEur;
+    cumulGaz += gazEquivEur;
+    if (est.kwh !== null) {
+      totalKwh += est.kwh;
+      kwhDays++;
+    }
+
+    points.push({
+      date: d.date,
+      temp: d.entry.temp,
+      reelEur,
+      gazEquivEur,
+      gazEquivKwh: est.kwh,
+      diffEur,
+      ecoEur,
+      cumulReelEur: cumulReel,
+      cumulGazEquivEur: cumulGaz,
+      cumulEcoEur: cumulGaz - cumulReel,
+    });
+  }
+
+  if (points.length === 0) {
+    return {
+      ready: false,
+      reason:
+        'Renseignez la température extérieure et la dépense EDF sur vos journées depuis le 15/09 pour tracer le comparatif à température équivalente.',
+      sinceIso: effectiveSince,
+      daysTotal: seasonDays.length,
+      daysCompared: 0,
+      daysCheaper: 0,
+      avgTemp: null,
+      totalReelEur: 0,
+      totalGazEquivEur: 0,
+      totalEcoEur: 0,
+      totalEcoPct: null,
+      totalGazEquivKwh: null,
+      histSampleSize: histPoints.length,
+      points: [],
+    };
+  }
+
+  const totalEcoEur = cumulGaz - cumulReel;
+  return {
+    ready: true,
+    sinceIso: effectiveSince,
+    daysTotal: seasonDays.length,
+    daysCompared: points.length,
+    daysCheaper,
+    avgTemp: mean(points.map((p) => p.temp)),
+    totalReelEur: cumulReel,
+    totalGazEquivEur: cumulGaz,
+    totalEcoEur,
+    totalEcoPct: cumulGaz > 0 ? totalEcoEur / cumulGaz : null,
+    totalGazEquivKwh: kwhDays === points.length ? totalKwh : null,
+    histSampleSize: histPoints.length,
+    points,
+  };
+}
+
+
 
 
 

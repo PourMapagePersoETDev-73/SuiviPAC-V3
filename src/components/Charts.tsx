@@ -1,7 +1,12 @@
 import React, { useContext, useState } from 'react';
 import { motion } from 'motion/react';
 import { ComputedDay, PacModel } from '../types/pac';
-import { DayExtraAnalysis, fmtShortDateFr, frNum } from '../lib/pacEngine';
+import {
+  DayExtraAnalysis,
+  fmtShortDateFr,
+  frNum,
+  SeasonEquivGazAnalysis,
+} from '../lib/pacEngine';
 
 export const ChartExpandedContext = React.createContext(false);
 function useChartExpanded() {
@@ -1826,5 +1831,344 @@ export function ExtraComparisonChart({ extra }: { extra: DayExtraAnalysis }) {
     </div>
   );
 }
+
+/* --------------------------------------------------------------------------
+ * 9. SeasonEquivGazChart : Depuis le 15/09 — Réel PAC vs Équivalent gaz à T° égale
+ * -------------------------------------------------------------------------- */
+export function SeasonEquivGazChart({
+  analysis,
+  defaultMode = 'daily',
+}: {
+  analysis: SeasonEquivGazAnalysis;
+  defaultMode?: 'daily' | 'cumul';
+}) {
+  const expanded = useChartExpanded();
+  const [tip, setTip] = useState<TooltipState | null>(null);
+  const [mode, setMode] = useState<'daily' | 'cumul'>(defaultMode);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  if (!analysis.ready || analysis.points.length === 0) {
+    return (
+      <div
+        className={`flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-6 text-center text-sm text-slate-500 ${
+          expanded ? 'h-full min-h-[240px]' : 'h-[240px]'
+        }`}
+      >
+        {analysis.reason || 'Données insuffisantes pour le comparatif équivalent gaz.'}
+      </div>
+    );
+  }
+
+  const pts = analysis.points;
+  const W = 580;
+  const H = 250;
+  const m = { l: 48, r: 16, t: 22, b: 30 };
+  const pw = W - m.l - m.r;
+  const ph = H - m.t - m.b;
+
+  const isDaily = mode === 'daily';
+  const allVals = isDaily
+    ? pts.flatMap((p) => [p.reelEur, p.gazEquivEur])
+    : pts.flatMap((p) => [p.cumulReelEur, p.cumulGazEquivEur]);
+  const yMax = niceMax(Math.max(...allVals), isDaily ? 10 : 100);
+  const yPos = (v: number) => m.t + ph - (v / yMax) * ph;
+
+  const slotW = pw / pts.length;
+  const barW = Math.max(2, Math.min(12, slotW * 0.62));
+  const xPos = (i: number) =>
+    isDaily
+      ? m.l + slotW * (i + 0.5)
+      : m.l + (pts.length > 1 ? (i / (pts.length - 1)) * pw : pw / 2);
+
+  const buildPath = (vals: number[]) =>
+    vals
+      .map((v, i) => `${i === 0 ? 'M' : 'L'}${xPos(i).toFixed(1)},${yPos(v).toFixed(1)}`)
+      .join(' ');
+
+  const gazLineD = buildPath(
+    pts.map((p) => (isDaily ? p.gazEquivEur : p.cumulGazEquivEur))
+  );
+  const reelLineD = !isDaily
+    ? buildPath(pts.map((p) => p.cumulReelEur))
+    : '';
+
+  // Shaded savings ribbon between cumulGazEquiv and cumulReel in cumulative mode
+  const ribbonD = !isDaily
+    ? `${gazLineD} ${[...pts]
+        .reverse()
+        .map((p, ri) => {
+          const idx = pts.length - 1 - ri;
+          return `L${xPos(idx).toFixed(1)},${yPos(p.cumulReelEur).toFixed(1)}`;
+        })
+        .join(' ')} Z`
+    : '';
+
+  const step = Math.max(1, Math.floor(pts.length / 7));
+
+  return (
+    <div
+      className={expanded ? 'relative select-none h-full flex flex-col' : 'relative select-none'}
+      onMouseLeave={() => {
+        setTip(null);
+        setHoverIdx(null);
+      }}
+    >
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+          <span className="flex items-center gap-1.5">
+            {isDaily ? (
+              <span className="h-2.5 w-2.5 rounded-xs" style={{ backgroundColor: COLORS.pac }} />
+            ) : (
+              <span className="h-0.5 w-4" style={{ backgroundColor: COLORS.pac }} />
+            )}
+            Réel PAC (EDF)
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-0.5 w-4" style={{ backgroundColor: COLORS.gaz }} />
+            Équivalent gaz à même T°
+          </span>
+        </div>
+
+        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium">
+          <button
+            type="button"
+            onClick={() => setMode('daily')}
+            className={`rounded-md px-2.5 py-1 transition ${
+              isDaily
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Jour par jour
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('cumul')}
+            className={`rounded-md px-2.5 py-1 transition ${
+              !isDaily
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Cumul depuis 15/09
+          </button>
+        </div>
+      </div>
+
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full h-[245px]'}
+        onMouseMove={(ev) => {
+          const rect = ev.currentTarget.getBoundingClientRect();
+          const relX = ((ev.clientX - rect.left) / rect.width) * W;
+          const idx = isDaily
+            ? Math.max(0, Math.min(pts.length - 1, Math.floor((relX - m.l) / slotW)))
+            : Math.max(
+                0,
+                Math.min(pts.length - 1, Math.round(((relX - m.l) / pw) * (pts.length - 1)))
+              );
+          const p = pts[idx];
+          if (!p) return;
+          setHoverIdx(idx);
+
+          const dailyPct = p.gazEquivEur > 0 ? (p.diffEur / p.gazEquivEur) * 100 : null;
+          const cumulDiff = p.cumulReelEur - p.cumulGazEquivEur;
+          const cumulPct =
+            p.cumulGazEquivEur > 0 ? (cumulDiff / p.cumulGazEquivEur) * 100 : null;
+
+          setTip({
+            x: (xPos(idx) / W) * rect.width,
+            y: 26,
+            containerWidth: rect.width,
+            title: `${fmtShortDateFr(p.date)} · ${frNum(p.temp, 1)} °C`,
+            lines: isDaily
+              ? [
+                  { label: 'Réel PAC (EDF)', value: `${frNum(p.reelEur, 2)} €`, color: COLORS.pac },
+                  {
+                    label: `Équiv. gaz (${frNum(p.temp, 1)} °C)`,
+                    value: `${frNum(p.gazEquivEur, 2)} €`,
+                    color: COLORS.gaz,
+                  },
+                  {
+                    label: 'Écart du jour',
+                    value: `${frNum(p.diffEur, 2, true)} €${
+                      dailyPct !== null ? ` (${frNum(dailyPct, 0, true)} %)` : ''
+                    }`,
+                    color: p.diffEur <= 0 ? COLORS.good : COLORS.bad,
+                  },
+                  ...(p.gazEquivKwh !== null
+                    ? [{ label: 'Équiv. gaz estimé', value: `~${frNum(p.gazEquivKwh, 0)} kWh` }]
+                    : []),
+                ]
+              : [
+                  {
+                    label: 'Cumul équiv. gaz',
+                    value: `${frNum(p.cumulGazEquivEur, 1)} €`,
+                    color: COLORS.gaz,
+                  },
+                  {
+                    label: 'Cumul réel PAC',
+                    value: `${frNum(p.cumulReelEur, 1)} €`,
+                    color: COLORS.pac,
+                  },
+                  {
+                    label: 'Économie à météo égale',
+                    value: `${frNum(p.cumulEcoEur, 1, true)} €${
+                      cumulPct !== null ? ` (${frNum(cumulPct, 0, true)} %)` : ''
+                    }`,
+                    color: p.cumulEcoEur >= 0 ? COLORS.good : COLORS.bad,
+                  },
+                ],
+          });
+        }}
+      >
+        {[0, 0.25, 0.5, 0.75, 1].map((t, idx) => {
+          const val = yMax * t;
+          const y = yPos(val);
+          return (
+            <g key={idx}>
+              <line x1={m.l} x2={W - m.r} y1={y} y2={y} stroke={COLORS.grid} />
+              <text
+                x={m.l - 6}
+                y={y + 3}
+                textAnchor="end"
+                fontSize={10}
+                fill={COLORS.axisText}
+                className="font-mono-num"
+              >
+                {frNum(val, yMax < 10 ? 1 : 0)} €
+              </text>
+            </g>
+          );
+        })}
+
+        {isDaily ? (
+          <>
+            {pts.map((p, i) => {
+              const cx = xPos(i);
+              const isHover = hoverIdx === i;
+              return (
+                <g key={p.date}>
+                  <motion.rect
+                    x={cx - barW / 2}
+                    y={yPos(p.reelEur)}
+                    width={barW}
+                    height={Math.max(1, yPos(0) - yPos(p.reelEur))}
+                    rx={1.5}
+                    fill={COLORS.pac}
+                    fillOpacity={isHover ? 1 : 0.82}
+                    initial={{ opacity: 0, scaleY: 0 }}
+                    animate={{ opacity: 1, scaleY: 1 }}
+                    style={{ transformOrigin: `${cx}px ${yPos(0)}px` }}
+                    transition={{
+                      duration: 0.28,
+                      delay: Math.min(i * 0.003, 0.18),
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
+                  />
+                  {(i % step === 0 || i === pts.length - 1) && (
+                    <text x={cx} y={H - 8} textAnchor="middle" fontSize={10} fill={COLORS.axisText}>
+                      {fmtShortDateFr(p.date)}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+            <motion.path
+              d={gazLineD}
+              fill="none"
+              stroke={COLORS.gaz}
+              strokeWidth={2}
+              initial={{ pathLength: 0, opacity: 0.4 }}
+              animate={{ pathLength: 1, opacity: 1 }}
+              transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
+            />
+          </>
+        ) : (
+          <>
+            {ribbonD && (
+              <motion.path
+                d={ribbonD}
+                fill={analysis.totalEcoEur >= 0 ? COLORS.good : COLORS.bad}
+                fillOpacity={0.12}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.35 }}
+              />
+            )}
+            <motion.path
+              d={gazLineD}
+              fill="none"
+              stroke={COLORS.gaz}
+              strokeWidth={2.2}
+              initial={{ pathLength: 0, opacity: 0.4 }}
+              animate={{ pathLength: 1, opacity: 1 }}
+              transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
+            />
+            <motion.path
+              d={reelLineD}
+              fill="none"
+              stroke={COLORS.pac}
+              strokeWidth={2.5}
+              initial={{ pathLength: 0, opacity: 0.4 }}
+              animate={{ pathLength: 1, opacity: 1 }}
+              transition={{ duration: 0.45, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
+            />
+            {pts.map((p, i) =>
+              i % step === 0 || i === pts.length - 1 ? (
+                <text
+                  key={p.date}
+                  x={xPos(i)}
+                  y={H - 8}
+                  textAnchor="middle"
+                  fontSize={10}
+                  fill={COLORS.axisText}
+                >
+                  {fmtShortDateFr(p.date)}
+                </text>
+              ) : null
+            )}
+          </>
+        )}
+
+        {hoverIdx !== null && pts[hoverIdx] && (
+          <g className="pointer-events-none">
+            <line
+              x1={xPos(hoverIdx)}
+              x2={xPos(hoverIdx)}
+              y1={m.t}
+              y2={H - m.b}
+              stroke={COLORS.faint}
+              strokeWidth={1}
+              strokeDasharray="3 3"
+            />
+            <circle
+              cx={xPos(hoverIdx)}
+              cy={yPos(
+                isDaily ? pts[hoverIdx].gazEquivEur : pts[hoverIdx].cumulGazEquivEur
+              )}
+              r={3.5}
+              fill={COLORS.gaz}
+              stroke={COLORS.dotStroke}
+              strokeWidth={1.2}
+            />
+            {!isDaily && (
+              <circle
+                cx={xPos(hoverIdx)}
+                cy={yPos(pts[hoverIdx].cumulReelEur)}
+                r={3.5}
+                fill={COLORS.pac}
+                stroke={COLORS.dotStroke}
+                strokeWidth={1.2}
+              />
+            )}
+          </g>
+        )}
+      </svg>
+      <ChartTooltip tip={tip} width={W} />
+    </div>
+  );
+}
+
 
 
