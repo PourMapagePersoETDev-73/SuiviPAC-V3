@@ -33,6 +33,7 @@ import {
   HeatingYearChart,
   MonthlySavingsChart,
 } from './Charts';
+import { ChartZoomButton, ChartZoomModal } from './ChartZoomModal';
 
 interface DashboardViewProps {
   model: PacModel;
@@ -66,6 +67,9 @@ export function DashboardView({
 
   const [goalPeriod, setGoalPeriod] = useState<GoalPeriod>('monthly');
   const [goalMetric, setGoalMetric] = useState<GoalMetric>('edf_eur');
+  const [zoomedChart, setZoomedChart] = useState<
+    'gauge' | 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'c6' | null
+  >(null);
 
   const monthOptions = useMemo(() => {
     const map = new Map<string, { ym: string; label: string; y: number; m: number }>();
@@ -527,6 +531,11 @@ export function DashboardView({
                 </button>
               ))}
             </div>
+
+            <ChartZoomButton
+              onClick={() => setZoomedChart('gauge')}
+              title="Agrandir la jauge budget"
+            />
           </div>
         </div>
 
@@ -849,9 +858,12 @@ export function DashboardView({
           transition={{ duration: 0.28, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
           className="rounded-xl border border-slate-200 bg-white p-5"
         >
-          <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">
-            1. Dépense de chauffage cumulée sur l’année (€)
-          </h3>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              1. Dépense de chauffage cumulée sur l’année (€)
+            </h3>
+            <ChartZoomButton onClick={() => setZoomedChart('c1')} />
+          </div>
           <CumulativeSpendChart model={model} />
         </motion.section>
 
@@ -861,9 +873,12 @@ export function DashboardView({
           transition={{ duration: 0.28, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
           className="rounded-xl border border-slate-200 bg-white p-5"
         >
-          <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">
-            2. Économie cumulée vs N-1 (€)
-          </h3>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              2. Économie cumulée vs N-1 (€)
+            </h3>
+            <ChartZoomButton onClick={() => setZoomedChart('c2')} />
+          </div>
           <CumulativeSavingsChart model={model} />
         </motion.section>
 
@@ -873,9 +888,12 @@ export function DashboardView({
           transition={{ duration: 0.28, delay: 0.14, ease: [0.16, 1, 0.3, 1] }}
           className="rounded-xl border border-slate-200 bg-white p-5"
         >
-          <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">
-            3. Économie par mois vs N-1 (€) : mêmes jours
-          </h3>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              3. Économie par mois vs N-1 (€) : mêmes jours
+            </h3>
+            <ChartZoomButton onClick={() => setZoomedChart('c3')} />
+          </div>
           <MonthlySavingsChart model={model} />
         </motion.section>
 
@@ -885,9 +903,12 @@ export function DashboardView({
           transition={{ duration: 0.28, delay: 0.18, ease: [0.16, 1, 0.3, 1] }}
           className="rounded-xl border border-slate-200 bg-white p-5"
         >
-          <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">
-            4. Année de chauffage : N-1 gaz, élec et PAC (€)
-          </h3>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              4. Année de chauffage : N-1 gaz, élec et PAC (€)
+            </h3>
+            <ChartZoomButton onClick={() => setZoomedChart('c4')} />
+          </div>
           <HeatingYearChart model={model} />
         </motion.section>
 
@@ -897,9 +918,12 @@ export function DashboardView({
           transition={{ duration: 0.28, delay: 0.22, ease: [0.16, 1, 0.3, 1] }}
           className="rounded-xl border border-slate-200 bg-white p-5"
         >
-          <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">
-            5. Dépense du jour (EDF) vs N-1 et objectif (€)
-          </h3>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              5. Dépense du jour (EDF) vs N-1 et objectif (€)
+            </h3>
+            <ChartZoomButton onClick={() => setZoomedChart('c5')} />
+          </div>
           <DailySpendChart model={model} />
         </motion.section>
 
@@ -909,9 +933,12 @@ export function DashboardView({
           transition={{ duration: 0.28, delay: 0.26, ease: [0.16, 1, 0.3, 1] }}
           className="rounded-xl border border-slate-200 bg-white p-5"
         >
-          <h3 className="font-display text-sm font-semibold text-slate-900 mb-3">
-            6. COP réel du jour et seuils de performance
-          </h3>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              6. COP réel du jour et seuils de performance
+            </h3>
+            <ChartZoomButton onClick={() => setZoomedChart('c6')} />
+          </div>
           <CopChart model={model} />
         </motion.section>
       </div>
@@ -1028,7 +1055,7 @@ export function DashboardView({
             </tbody>
             {model.months.length > 0 && (
               <tfoot>
-                <tr className="border-t-2 border-slate-200 bg-slate-50/90 font-semibold text-slate-900">
+                <tr className="border-t-2 border-slate-200 bg-slate-100 font-semibold text-slate-900">
                   <td className="px-5 py-2.5">Total saison</td>
                   <td className="px-4 py-2.5 text-right font-mono-num">
                     {seasonTotals.jours}
@@ -1078,6 +1105,58 @@ export function DashboardView({
           </table>
         </div>
       </motion.section>
+
+      <ChartZoomModal
+        open={zoomedChart !== null}
+        onClose={() => setZoomedChart(null)}
+        title={
+          zoomedChart === 'gauge'
+            ? `Budget & objectif — ${METRIC_META[goalMetric].label} (${periodStats.periodLabel})`
+            : zoomedChart === 'c1'
+            ? '1. Dépense de chauffage cumulée sur l’année (€)'
+            : zoomedChart === 'c2'
+            ? '2. Économie cumulée vs N-1 (€)'
+            : zoomedChart === 'c3'
+            ? '3. Économie par mois vs N-1 (€) : mêmes jours'
+            : zoomedChart === 'c4'
+            ? '4. Année de chauffage : N-1 gaz, élec et PAC (€)'
+            : zoomedChart === 'c5'
+            ? '5. Dépense du jour (EDF) vs N-1 et objectif (€)'
+            : zoomedChart === 'c6'
+            ? '6. COP réel du jour et seuils de performance'
+            : ''
+        }
+      >
+        {zoomedChart === 'gauge' && (
+          <ConsumptionGauge
+            actual={activeActual}
+            target={activeTarget}
+            unit={METRIC_META[goalMetric].unit}
+            label={METRIC_META[goalMetric].label}
+            periodLabel={periodStats.periodLabel}
+            daysCount={activeDays}
+            totalPeriodDays={periodStats.totalPeriodDays}
+            projectedOverride={
+              goalMetric === 'edf_eur' ? budgetAnalysis.projectedEur : undefined
+            }
+            projectionLabel={
+              goalMetric === 'edf_eur'
+                ? budgetAnalysis.projectionMethod === 'meteo'
+                  ? 'Proj. météo'
+                  : budgetAnalysis.projectionMethod === 'saison_n1'
+                  ? 'Proj. saison N-1'
+                  : 'Proj. prorata'
+                : undefined
+            }
+          />
+        )}
+        {zoomedChart === 'c1' && <CumulativeSpendChart model={model} />}
+        {zoomedChart === 'c2' && <CumulativeSavingsChart model={model} />}
+        {zoomedChart === 'c3' && <MonthlySavingsChart model={model} />}
+        {zoomedChart === 'c4' && <HeatingYearChart model={model} />}
+        {zoomedChart === 'c5' && <DailySpendChart model={model} />}
+        {zoomedChart === 'c6' && <CopChart model={model} />}
+      </ChartZoomModal>
     </div>
     </MotionConfig>
   );

@@ -129,7 +129,8 @@
 
 [data-theme="medium"] .bg-slate-50\/50,
 [data-theme="medium"] .bg-slate-50\/70,
-[data-theme="medium"] .bg-slate-50\/80 {
+[data-theme="medium"] .bg-slate-50\/80,
+[data-theme="medium"] .bg-slate-50\/90 {
   background-color: var(--bg-soft);
 }
 
@@ -195,7 +196,8 @@
 
 [data-theme="dark"] .bg-slate-50\/50,
 [data-theme="dark"] .bg-slate-50\/70,
-[data-theme="dark"] .bg-slate-50\/80 {
+[data-theme="dark"] .bg-slate-50\/80,
+[data-theme="dark"] .bg-slate-50\/90 {
   background-color: var(--bg-soft);
 }
 

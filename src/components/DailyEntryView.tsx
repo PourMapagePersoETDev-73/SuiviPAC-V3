@@ -42,6 +42,7 @@ import {
   isFileSystemAccessSupported,
 } from '../lib/excelInPlaceWriter';
 import { AnnualSavingsGauge, DayComparisonChart } from './Charts';
+import { ChartZoomButton, ChartZoomModal } from './ChartZoomModal';
 
 interface DailyEntryViewProps {
   selectedDate: string;
@@ -120,6 +121,7 @@ export function DailyEntryView({
     savedEntry ? 'idle' : 'unsaved'
   );
   const [awaitingExcelForReveal, setAwaitingExcelForReveal] = useState(false);
+  const [zoomedChart, setZoomedChart] = useState<'comparison' | 'gauge' | null>(null);
 
   const isDirty = React.useMemo(() => {
     if (readOnly) return false;
@@ -943,15 +945,21 @@ export function DailyEntryView({
               {/* 2 graphiques de saisie côte à côte */}
               <div className="mt-6 pt-6 border-t border-slate-100 grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
                 <div className="md:col-span-8">
-                  <h4 className="text-sm font-semibold text-slate-900 mb-2">
-                    Aujourd’hui (EDF) vs références (€)
-                  </h4>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h4 className="text-sm font-semibold text-slate-900">
+                      Aujourd’hui (EDF) vs références (€)
+                    </h4>
+                    <ChartZoomButton onClick={() => setZoomedChart('comparison')} />
+                  </div>
                   <DayComparisonChart day={computed} model={model} />
                 </div>
                 <div className="md:col-span-4">
-                  <h4 className="text-sm font-semibold text-slate-900 mb-2 text-center">
-                    Objectif économies de l’année
-                  </h4>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h4 className="text-sm font-semibold text-slate-900">
+                      Objectif économies de l’année
+                    </h4>
+                    <ChartZoomButton onClick={() => setZoomedChart('gauge')} />
+                  </div>
                   <AnnualSavingsGauge
                     value={model.kpi.eco_cumul}
                     target={model.kpi.obj_eur}
@@ -963,6 +971,27 @@ export function DailyEntryView({
           )}
         </section>
       </div>
+
+      <ChartZoomModal
+        open={zoomedChart !== null}
+        onClose={() => setZoomedChart(null)}
+        title={
+          zoomedChart === 'comparison'
+            ? `Aujourd’hui (EDF) vs références (€) — ${fmtDateFr(selectedDate)}`
+            : zoomedChart === 'gauge'
+            ? 'Objectif économies de l’année'
+            : ''
+        }
+      >
+        {zoomedChart === 'comparison' && <DayComparisonChart day={computed} model={model} />}
+        {zoomedChart === 'gauge' && (
+          <AnnualSavingsGauge
+            value={model.kpi.eco_cumul}
+            target={model.kpi.obj_eur}
+            fallbackSpend={totalEdfSpend}
+          />
+        )}
+      </ChartZoomModal>
     </div>
   );
 }

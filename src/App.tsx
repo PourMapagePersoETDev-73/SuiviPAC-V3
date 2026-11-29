@@ -633,7 +633,7 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
       {/* Sidebar Desktop */}
       {displayMode !== 'android' && (
-        <aside className="hidden lg:flex w-64 shrink-0 flex-col border-r border-slate-200 bg-white">
+        <aside className="hidden lg:flex lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto w-64 shrink-0 flex-col border-r border-slate-200 bg-white">
           <div className="px-6 py-5 border-b border-slate-100">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-baseline gap-2 whitespace-nowrap">

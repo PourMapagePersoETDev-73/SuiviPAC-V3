@@ -1,7 +1,12 @@
-import React, { useState } from 'react';
+import React, { useContext, useState } from 'react';
 import { motion } from 'motion/react';
 import { ComputedDay, PacModel } from '../types/pac';
 import { fmtShortDateFr, frNum } from '../lib/pacEngine';
+
+export const ChartExpandedContext = React.createContext(false);
+function useChartExpanded() {
+  return useContext(ChartExpandedContext);
+}
 
 const COLORS = {
   pac: 'var(--chart-pac, #0F766E)',       // Deep Teal (This year / PAC)
@@ -31,20 +36,22 @@ function niceMin(val: number): number {
 interface TooltipState {
   x: number;
   y: number;
+  containerWidth?: number;
   title: string;
   lines: Array<{ label: string; value: string; color?: string }>;
 }
 
 function ChartTooltip({ tip, width }: { tip: TooltipState | null; width: number }) {
   if (!tip) return null;
-  const flipLeft = tip.x > width * 0.62;
+  const effectiveW = tip.containerWidth ?? width;
+  const flipLeft = tip.x > effectiveW * 0.62;
   return (
     <div
       className="pointer-events-none absolute z-20 rounded-lg border border-slate-200 bg-white/95 px-3 py-2 text-xs shadow-sm backdrop-blur-sm"
       style={{
         top: Math.max(8, tip.y - 12),
-        left: flipLeft ? undefined : Math.min(width - 170, tip.x + 12),
-        right: flipLeft ? Math.max(8, width - tip.x + 12) : undefined,
+        left: flipLeft ? undefined : Math.min(Math.max(8, effectiveW - 180), tip.x + 12),
+        right: flipLeft ? Math.max(8, effectiveW - tip.x + 12) : undefined,
       }}
     >
       <div className="font-semibold text-slate-900 mb-1">{tip.title}</div>
@@ -78,6 +85,7 @@ export function DayComparisonChart({
   day: ComputedDay | null;
   model: PacModel;
 }) {
+  const expanded = useChartExpanded();
   const [tip, setTip] = useState<TooltipState | null>(null);
   const W = 420;
   const H = 250;
@@ -87,7 +95,11 @@ export function DayComparisonChart({
 
   if (!day || day.depense === null) {
     return (
-      <div className="flex h-[255px] items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-sm text-slate-500">
+      <div
+        className={`flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-sm text-slate-500 ${
+          expanded ? 'h-full min-h-[255px]' : 'h-[255px]'
+        }`}
+      >
         Saisissez l’énergie EDF du jour pour afficher la comparaison.
       </div>
     );
@@ -124,8 +136,11 @@ export function DayComparisonChart({
   const barW = Math.min(40, groupW * 0.36);
 
   return (
-    <div className="relative select-none" onMouseLeave={() => setTip(null)}>
-      <div className="mb-2.5 flex flex-wrap items-center gap-4 text-xs text-slate-600">
+    <div
+      className={expanded ? 'relative select-none h-full flex flex-col' : 'relative select-none'}
+      onMouseLeave={() => setTip(null)}
+    >
+      <div className="mb-2.5 flex flex-wrap items-center gap-4 text-xs text-slate-600 shrink-0">
         <span className="flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-xs" style={{ backgroundColor: COLORS.pac }} />
           Aujourd’hui (EDF)
@@ -135,7 +150,10 @@ export function DayComparisonChart({
           {hasRefs ? 'Référence (gaz + élec)' : 'Moyenne période EDF'}
         </span>
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[255px] overflow-visible">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className={expanded ? 'w-full flex-1 min-h-0 overflow-visible' : 'w-full h-[255px] overflow-visible'}
+      >
         {[0, 0.25, 0.5, 0.75, 1].map((t, idx) => {
           const val = yMax * t;
           const y = yPos(val);
@@ -171,6 +189,7 @@ export function DayComparisonChart({
                 setTip({
                   x: ((cx - m.l) / pw) * rect.width,
                   y: 28,
+                  containerWidth: rect.width,
                   title: it.label,
                   lines: [
                     { label: 'Aujourd’hui EDF', value: `${frNum(day.depense, 2)} €`, color: COLORS.pac },
@@ -274,6 +293,7 @@ export function AnnualSavingsGauge({
   target: number;
   fallbackSpend: number;
 }) {
+  const expanded = useChartExpanded();
   const hasSavings = value !== null;
   const frac = hasSavings && target > 0 ? Math.max(0, Math.min(1, value / target)) : 0;
   const r = 74;
@@ -283,8 +303,17 @@ export function AnnualSavingsGauge({
   const dashOffset = circ * (1 - frac);
 
   return (
-    <div className="flex flex-col items-center justify-center py-2">
-      <svg viewBox="0 0 220 132" className="w-full max-w-[240px] h-[146px]">
+    <div
+      className={
+        expanded
+          ? 'flex flex-col items-center justify-center h-full py-2'
+          : 'flex flex-col items-center justify-center py-2'
+      }
+    >
+      <svg
+        viewBox="0 0 220 132"
+        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full max-w-[240px] h-[146px]'}
+      >
         <path
           d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
           fill="none"
@@ -336,6 +365,7 @@ export function AnnualSavingsGauge({
  * 1. CumulativeSpendChart : Trajectoire annuelle dépense cumulée
  * -------------------------------------------------------------------------- */
 export function CumulativeSpendChart({ model }: { model: PacModel }) {
+  const expanded = useChartExpanded();
   const [tip, setTip] = useState<TooltipState | null>(null);
   const tj = model.traj;
   const hasN1 = tj.some((t) => t.n1 > 0);
@@ -343,7 +373,11 @@ export function CumulativeSpendChart({ model }: { model: PacModel }) {
 
   if (!hasReel && !hasN1) {
     return (
-      <div className="flex h-[230px] items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-sm text-slate-500">
+      <div
+        className={`flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-sm text-slate-500 ${
+          expanded ? 'h-full min-h-[230px]' : 'h-[230px]'
+        }`}
+      >
         Aucune donnée disponible sur l’année de chauffage.
       </div>
     );
@@ -392,8 +426,11 @@ export function CumulativeSpendChart({ model }: { model: PacModel }) {
   const step = Math.max(1, Math.floor(points.length / 6));
 
   return (
-    <div className="relative select-none" onMouseLeave={() => setTip(null)}>
-      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600">
+    <div
+      className={expanded ? 'relative select-none h-full flex flex-col' : 'relative select-none'}
+      onMouseLeave={() => setTip(null)}
+    >
+      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600 shrink-0">
         {hasN1 && (
           <>
             <span className="flex items-center gap-1.5">
@@ -417,7 +454,7 @@ export function CumulativeSpendChart({ model }: { model: PacModel }) {
 
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        className="w-full h-[230px]"
+        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full h-[230px]'}
         onMouseMove={(ev) => {
           const rect = ev.currentTarget.getBoundingClientRect();
           const relX = ((ev.clientX - rect.left) / rect.width) * W;
@@ -430,6 +467,7 @@ export function CumulativeSpendChart({ model }: { model: PacModel }) {
           setTip({
             x: (xPos(idx) / W) * rect.width,
             y: 26,
+            containerWidth: rect.width,
             title: fmtShortDateFr(pt.date),
             lines: [
               ...(hasN1
@@ -524,12 +562,17 @@ export function CumulativeSpendChart({ model }: { model: PacModel }) {
  * 2. CumulativeSavingsChart : Économie cumulée vs N-1 (€)
  * -------------------------------------------------------------------------- */
 export function CumulativeSavingsChart({ model }: { model: PacModel }) {
+  const expanded = useChartExpanded();
   const [tip, setTip] = useState<TooltipState | null>(null);
   const dd = model.hy_days.filter((r) => r.cumul !== null);
 
   if (!dd.length) {
     return (
-      <div className="flex h-[230px] items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-6 text-center text-sm text-slate-500">
+      <div
+        className={`flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-6 text-center text-sm text-slate-500 ${
+          expanded ? 'h-full min-h-[230px]' : 'h-[230px]'
+        }`}
+      >
         Importez votre fichier Excel (ou renseignez les factures N-1) pour calculer la courbe d’économie cumulée.
       </div>
     );
@@ -558,8 +601,11 @@ export function CumulativeSavingsChart({ model }: { model: PacModel }) {
   const step = Math.max(1, Math.floor(dd.length / 6));
 
   return (
-    <div className="relative select-none" onMouseLeave={() => setTip(null)}>
-      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600">
+    <div
+      className={expanded ? 'relative select-none h-full flex flex-col' : 'relative select-none'}
+      onMouseLeave={() => setTip(null)}
+    >
+      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600 shrink-0">
         <span className="flex items-center gap-1.5">
           <span className="h-0.5 w-4" style={{ backgroundColor: COLORS.good }} />
           Économie cumulée
@@ -572,7 +618,7 @@ export function CumulativeSavingsChart({ model }: { model: PacModel }) {
 
       <svg
         viewBox={`0 0 ${W} ${H}`}
-        className="w-full h-[230px]"
+        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full h-[230px]'}
         onMouseMove={(ev) => {
           const rect = ev.currentTarget.getBoundingClientRect();
           const relX = ((ev.clientX - rect.left) / rect.width) * W;
@@ -585,6 +631,7 @@ export function CumulativeSavingsChart({ model }: { model: PacModel }) {
           setTip({
             x: (xPos(idx) / W) * rect.width,
             y: 26,
+            containerWidth: rect.width,
             title: fmtShortDateFr(r.date),
             lines: [
               { label: 'Économie cumulée', value: `${frNum(r.cumul, 1, true)} €`, color: COLORS.good },
@@ -664,6 +711,7 @@ export function CumulativeSavingsChart({ model }: { model: PacModel }) {
  * 3. MonthlySavingsChart : Économie par mois vs N-1 (ou Dépense EDF mensuelle si pas de réf)
  * -------------------------------------------------------------------------- */
 export function MonthlySavingsChart({ model }: { model: PacModel }) {
+  const expanded = useChartExpanded();
   const [tip, setTip] = useState<TooltipState | null>(null);
   const em = model.months.filter((m) => m.eco !== null);
   const useSavings = em.length > 0;
@@ -671,7 +719,11 @@ export function MonthlySavingsChart({ model }: { model: PacModel }) {
 
   if (!rows.length) {
     return (
-      <div className="flex h-[230px] items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-sm text-slate-500">
+      <div
+        className={`flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-sm text-slate-500 ${
+          expanded ? 'h-full min-h-[230px]' : 'h-[230px]'
+        }`}
+      >
         Aucun mois saisi sur l’année de chauffage.
       </div>
     );
@@ -691,8 +743,11 @@ export function MonthlySavingsChart({ model }: { model: PacModel }) {
   const barW = Math.min(48, groupW * 0.62);
 
   return (
-    <div className="relative select-none" onMouseLeave={() => setTip(null)}>
-      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600">
+    <div
+      className={expanded ? 'relative select-none h-full flex flex-col' : 'relative select-none'}
+      onMouseLeave={() => setTip(null)}
+    >
+      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600 shrink-0">
         {useSavings ? (
           <>
             <span className="flex items-center gap-1.5">
@@ -712,7 +767,10 @@ export function MonthlySavingsChart({ model }: { model: PacModel }) {
         )}
       </div>
 
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[230px]">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full h-[230px]'}
+      >
         {[0, 0.25, 0.5, 0.75, 1].map((t, idx) => {
           const val = yMin + (yMax - yMin) * t;
           const y = yPos(val);
@@ -752,6 +810,7 @@ export function MonthlySavingsChart({ model }: { model: PacModel }) {
                 setTip({
                   x: (cx / W) * rect.width,
                   y: 26,
+                  containerWidth: rect.width,
                   title: `${r.label} (${r.jours}/${r.jours_mois} j)`,
                   lines: [
                     { label: 'Dépense EDF', value: `${frNum(r.reel, 1)} €`, color: COLORS.pac },
@@ -809,11 +868,16 @@ export function MonthlySavingsChart({ model }: { model: PacModel }) {
  * 4. HeatingYearChart : Année de chauffage Oct->Sept (Gaz N-1, Élec N-1, Total N-1, Élec PAC)
  * -------------------------------------------------------------------------- */
 export function HeatingYearChart({ model }: { model: PacModel }) {
+  const expanded = useChartExpanded();
   const [tip, setTip] = useState<TooltipState | null>(null);
   const yn = model.year_n1;
   if (!yn) {
     return (
-      <div className="flex h-[230px] items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-6 text-center text-sm text-slate-500">
+      <div
+        className={`flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-6 text-center text-sm text-slate-500 ${
+          expanded ? 'h-full min-h-[230px]' : 'h-[230px]'
+        }`}
+      >
         Tableau mensuel « Ref N-1 » non renseigné. Importez votre fichier Excel ou saisissez vos factures N-1 dans Paramètres.
       </div>
     );
@@ -858,8 +922,11 @@ export function HeatingYearChart({ model }: { model: PacModel }) {
   };
 
   return (
-    <div className="relative select-none" onMouseLeave={() => setTip(null)}>
-      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600">
+    <div
+      className={expanded ? 'relative select-none h-full flex flex-col' : 'relative select-none'}
+      onMouseLeave={() => setTip(null)}
+    >
+      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600 shrink-0">
         <span className="flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-xs" style={{ backgroundColor: COLORS.gaz }} />
           Gaz N-1
@@ -878,7 +945,10 @@ export function HeatingYearChart({ model }: { model: PacModel }) {
         </span>
       </div>
 
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[230px]">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full h-[230px]'}
+      >
         {[0, 0.25, 0.5, 0.75, 1].map((t, idx) => {
           const val = yMax * t;
           const y = yPos(val);
@@ -915,6 +985,7 @@ export function HeatingYearChart({ model }: { model: PacModel }) {
                 setTip({
                   x: (cx / W) * rect.width,
                   y: 26,
+                  containerWidth: rect.width,
                   title: lab,
                   lines: [
                     { label: 'Gaz N-1', value: `${frNum(g, 0)} €`, color: COLORS.gaz },
@@ -1002,12 +1073,17 @@ export function HeatingYearChart({ model }: { model: PacModel }) {
  * 5. DailySpendChart : Dépense du jour (EDF) vs N-1 et objectif (60 derniers jours)
  * -------------------------------------------------------------------------- */
 export function DailySpendChart({ model }: { model: PacModel }) {
+  const expanded = useChartExpanded();
   const [tip, setTip] = useState<TooltipState | null>(null);
   const dk = model.hy_days.filter((r) => r.depense !== null).slice(-60);
 
   if (!dk.length) {
     return (
-      <div className="flex h-[230px] items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-sm text-slate-500">
+      <div
+        className={`flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-sm text-slate-500 ${
+          expanded ? 'h-full min-h-[230px]' : 'h-[230px]'
+        }`}
+      >
         Aucune dépense EDF saisie.
       </div>
     );
@@ -1042,8 +1118,11 @@ export function DailySpendChart({ model }: { model: PacModel }) {
   const step = Math.max(1, Math.floor(dk.length / 7));
 
   return (
-    <div className="relative select-none" onMouseLeave={() => setTip(null)}>
-      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600">
+    <div
+      className={expanded ? 'relative select-none h-full flex flex-col' : 'relative select-none'}
+      onMouseLeave={() => setTip(null)}
+    >
+      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600 shrink-0">
         <span className="flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-xs" style={{ backgroundColor: COLORS.pac }} />
           EDF du jour
@@ -1065,7 +1144,10 @@ export function DailySpendChart({ model }: { model: PacModel }) {
         )}
       </div>
 
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[230px]">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full h-[230px]'}
+      >
         {[0, 0.25, 0.5, 0.75, 1].map((t, idx) => {
           const val = yMax * t;
           const y = yPos(val);
@@ -1098,6 +1180,7 @@ export function DailySpendChart({ model }: { model: PacModel }) {
                 setTip({
                   x: (cx / W) * rect.width,
                   y: 26,
+                  containerWidth: rect.width,
                   title: fmtShortDateFr(r.date),
                   lines: [
                     { label: 'EDF du jour', value: `${frNum(r.depense, 2)} €`, color: COLORS.pac },
@@ -1159,12 +1242,17 @@ export function DailySpendChart({ model }: { model: PacModel }) {
  * 6. CopChart : COP réel du jour (barres) + COP affiché (points)
  * -------------------------------------------------------------------------- */
 export function CopChart({ model }: { model: PacModel }) {
+  const expanded = useChartExpanded();
   const [tip, setTip] = useState<TooltipState | null>(null);
   const dc = model.days.filter((r) => r.cop !== null).slice(-60);
 
   if (!dc.length) {
     return (
-      <div className="flex h-[230px] items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-sm text-slate-500">
+      <div
+        className={`flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 text-sm text-slate-500 ${
+          expanded ? 'h-full min-h-[230px]' : 'h-[230px]'
+        }`}
+      >
         Aucune mesure PAC conso/produite saisie.
       </div>
     );
@@ -1189,8 +1277,11 @@ export function CopChart({ model }: { model: PacModel }) {
   const step = Math.max(1, Math.floor(dc.length / 7));
 
   return (
-    <div className="relative select-none" onMouseLeave={() => setTip(null)}>
-      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600">
+    <div
+      className={expanded ? 'relative select-none h-full flex flex-col' : 'relative select-none'}
+      onMouseLeave={() => setTip(null)}
+    >
+      <div className="mb-2 flex flex-wrap items-center gap-4 text-xs text-slate-600 shrink-0">
         <span className="flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-xs" style={{ backgroundColor: COLORS.ref }} />
           COP réel
@@ -1209,7 +1300,10 @@ export function CopChart({ model }: { model: PacModel }) {
         </span>
       </div>
 
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[230px]">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full h-[230px]'}
+      >
         {[0, 0.25, 0.5, 0.75, 1].map((t, idx) => {
           const val = yMax * t;
           const y = yPos(val);
@@ -1244,6 +1338,7 @@ export function CopChart({ model }: { model: PacModel }) {
                 setTip({
                   x: (cx / W) * rect.width,
                   y: 26,
+                  containerWidth: rect.width,
                   title: fmtShortDateFr(r.date),
                   lines: [
                     { label: 'COP réel', value: frNum(r.cop, 2), color: COLORS.ref },
@@ -1332,6 +1427,7 @@ export function ConsumptionGauge({
   projectedOverride?: number | null;
   projectionLabel?: string | null;
 }) {
+  const expanded = useChartExpanded();
   const safeTarget = target > 0 ? target : 1;
   const rawRatio = actual / safeTarget;
   const clampedFrac = Math.max(0, Math.min(1, rawRatio));
@@ -1390,8 +1486,14 @@ export function ConsumptionGauge({
       : null;
 
   return (
-    <div className="flex flex-col items-center">
-      <div className="text-center mb-1">
+    <div
+      className={
+        expanded
+          ? 'flex flex-col items-center h-full justify-between'
+          : 'flex flex-col items-center'
+      }
+    >
+      <div className="text-center mb-1 shrink-0">
         <div className="text-xs font-medium text-slate-500">
           {label} · {periodLabel}
         </div>
@@ -1400,7 +1502,10 @@ export function ConsumptionGauge({
         </div>
       </div>
 
-      <svg viewBox="0 0 280 154" className="w-full max-w-[300px] h-[168px]">
+      <svg
+        viewBox="0 0 280 154"
+        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full max-w-[300px] h-[168px]'}
+      >
         {/* Track */}
         <path
           d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
