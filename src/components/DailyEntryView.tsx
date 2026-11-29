@@ -16,6 +16,7 @@ import {
   Loader2,
   EyeOff,
   RotateCcw,
+  Thermometer,
 } from 'lucide-react';
 import {
   DayEntry,
@@ -28,6 +29,7 @@ import { FIELDS, LABELS } from '../data/initialData';
 import {
   addDaysIso,
   computeDay,
+  computeDayExtra,
   fmtDateFr,
   fmtShortDateFr,
   frNum,
@@ -41,7 +43,11 @@ import {
   isBraveBrowser,
   isFileSystemAccessSupported,
 } from '../lib/excelInPlaceWriter';
-import { AnnualSavingsGauge, DayComparisonChart } from './Charts';
+import {
+  AnnualSavingsGauge,
+  DayComparisonChart,
+  ExtraComparisonChart,
+} from './Charts';
 import { ChartZoomButton, ChartZoomModal } from './ChartZoomModal';
 
 interface DailyEntryViewProps {
@@ -121,7 +127,14 @@ export function DailyEntryView({
     savedEntry ? 'idle' : 'unsaved'
   );
   const [awaitingExcelForReveal, setAwaitingExcelForReveal] = useState(false);
-  const [zoomedChart, setZoomedChart] = useState<'comparison' | 'gauge' | null>(null);
+  const [zoomedChart, setZoomedChart] = useState<'comparison' | 'gauge' | 'extra' | null>(null);
+  const [aboTtcInput, setAboTtcInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem('suivi_pac_extra_abo_ttc_v1') || '0,99';
+    } catch {
+      return '0,99';
+    }
+  });
 
   const isDirty = React.useMemo(() => {
     if (readOnly) return false;
@@ -213,6 +226,32 @@ export function DailyEntryView({
     if (!verdictEntry || !hasEdf) return null;
     return computeDay(reference, selectedDate, verdictEntry);
   }, [verdictEntry, hasEdf, reference, selectedDate]);
+
+  const extraAboTtc = React.useMemo(() => {
+    const parsed = parseFrFloat(aboTtcInput);
+    return parsed !== null && parsed >= 0 ? parsed : 0.99;
+  }, [aboTtcInput]);
+
+  const extraAnalysis = React.useMemo(() => {
+    if (isVerdictMasked || !hasEdf) return null;
+    return computeDayExtra(
+      reference,
+      model,
+      selectedDate,
+      verdictEntry,
+      computed,
+      extraAboTtc
+    );
+  }, [
+    isVerdictMasked,
+    hasEdf,
+    reference,
+    model,
+    selectedDate,
+    verdictEntry,
+    computed,
+    extraAboTtc,
+  ]);
 
   const estimatedEdfEur = React.useMemo(() => {
     if (!parsedEntry.entry) return null;
@@ -970,6 +1009,153 @@ export function DailyEntryView({
             </>
           )}
         </section>
+
+        {extraAnalysis && (
+          <section className="rounded-xl border border-slate-200 bg-white p-6">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-100">
+              <div>
+                <h3 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
+                  <Thermometer className="h-4 w-4 text-teal-700 shrink-0" />
+                  Extra — Extrapolation à température équivalente
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Comparatif jour / jour uniquement (non pris en compte dans les autres suivis) · montants TTC
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="extra-abo-ttc"
+                  className="text-xs text-slate-500 whitespace-nowrap"
+                >
+                  Abo fixe TTC :
+                </label>
+                {readOnly ? (
+                  <span className="text-xs font-mono-num font-semibold text-slate-800">
+                    {frNum(extraAboTtc, 2)} €/j
+                  </span>
+                ) : (
+                  <div className="relative w-24">
+                    <input
+                      id="extra-abo-ttc"
+                      type="text"
+                      inputMode="decimal"
+                      value={aboTtcInput}
+                      onChange={(ev) => {
+                        const val = ev.target.value;
+                        setAboTtcInput(val);
+                        try {
+                          localStorage.setItem('suivi_pac_extra_abo_ttc_v1', val);
+                        } catch {
+                          // ignore storage errors
+                        }
+                      }}
+                      className="h-8 w-full rounded-lg border border-slate-200 bg-white pl-2.5 pr-8 text-xs font-mono-num font-semibold text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/15"
+                    />
+                    <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-slate-400">
+                      €/j
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {!extraAnalysis.ready ? (
+              <p className="mt-4 rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-4 py-3 text-xs text-slate-500">
+                {extraAnalysis.reason}
+              </p>
+            ) : (
+              <>
+                <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-5">
+                  <div>
+                    <div className="text-xs text-slate-500">
+                      Aujourd’hui à {frNum(extraAnalysis.tempToday, 1)} °C
+                    </div>
+                    <div className="mt-0.5 text-xl font-bold font-mono-num text-slate-900">
+                      {frNum(extraAnalysis.depenseToday, 2)} €
+                    </div>
+                    <div className="mt-0.5 text-xs text-slate-600 font-mono-num">
+                      abo {frNum(extraAnalysis.aboTtc, 2)} € + conso {frNum(extraAnalysis.varTodayEur, 2)} €
+                    </div>
+                    {extraAnalysis.effectiveKwhRate !== null && (
+                      <div className="mt-0.5 text-[11px] text-slate-500 font-mono-num">
+                        tarif fixe constaté : {frNum(extraAnalysis.effectiveKwhRate, 4)} €/kWh TTC
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="text-xs text-slate-500">
+                      Journée à ~{frNum(extraAnalysis.histMatchedAvgTemp ?? extraAnalysis.tempToday, 1)} °C ({extraAnalysis.histMatchedSource || 'N-1'})
+                    </div>
+                    <div className="mt-0.5 text-xl font-bold font-mono-num text-slate-900">
+                      {extraAnalysis.histMatchedEur !== null
+                        ? `${frNum(extraAnalysis.histMatchedEur, 2)} €`
+                        : '–'}
+                    </div>
+                    {extraAnalysis.histMatchedEur !== null &&
+                      extraAnalysis.histMatchedEur > 0 &&
+                      extraAnalysis.depenseToday !== null && (() => {
+                        const diff = extraAnalysis.depenseToday - extraAnalysis.histMatchedEur;
+                        const pct = (diff / extraAnalysis.histMatchedEur) * 100;
+                        return (
+                          <div
+                            className={`mt-0.5 text-xs font-medium font-mono-num ${
+                              diff <= 0 ? 'text-emerald-700' : 'text-red-700'
+                            }`}
+                          >
+                            {frNum(diff, 2, true)} € ({frNum(pct, 0, true)} %) à même T°
+                          </div>
+                        );
+                      })()}
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      {extraAnalysis.histMatchedLabel || 'Aucune journée comparable'}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs text-slate-500">
+                      N-1 extrapolé à {frNum(extraAnalysis.tempToday, 1)} °C
+                    </div>
+                    <div className="mt-0.5 text-xl font-bold font-mono-num text-slate-900">
+                      {extraAnalysis.n1AdjustedEur !== null
+                        ? `${frNum(extraAnalysis.n1AdjustedEur, 2)} €`
+                        : '–'}
+                    </div>
+                    {extraAnalysis.n1AdjustedEur !== null &&
+                      extraAnalysis.n1AdjustedEur > 0 &&
+                      extraAnalysis.depenseToday !== null && (() => {
+                        const diff = extraAnalysis.depenseToday - extraAnalysis.n1AdjustedEur;
+                        const pct = (diff / extraAnalysis.n1AdjustedEur) * 100;
+                        return (
+                          <div
+                            className={`mt-0.5 text-xs font-medium font-mono-num ${
+                              diff <= 0 ? 'text-emerald-700' : 'text-red-700'
+                            }`}
+                          >
+                            {frNum(diff, 2, true)} € ({frNum(pct, 0, true)} %) vs extrapolé
+                          </div>
+                        );
+                      })()}
+                    <div className="mt-0.5 text-[11px] text-slate-500">
+                      {extraAnalysis.extrapSourceLabel || 'Météo / réf. N-1 requises'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-5 pt-5 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <h4 className="text-sm font-semibold text-slate-900">
+                      Comparatif à {frNum(extraAnalysis.tempToday, 1)} °C (€ TTC)
+                    </h4>
+                    <ChartZoomButton onClick={() => setZoomedChart('extra')} />
+                  </div>
+                  <ExtraComparisonChart extra={extraAnalysis} />
+                </div>
+              </>
+            )}
+          </section>
+        )}
       </div>
 
       <ChartZoomModal
@@ -980,6 +1166,8 @@ export function DailyEntryView({
             ? `Aujourd’hui (EDF) vs références (€) — ${fmtDateFr(selectedDate)}`
             : zoomedChart === 'gauge'
             ? 'Objectif économies de l’année'
+            : zoomedChart === 'extra' && extraAnalysis?.ready
+            ? `Extra — Comparatif à ${frNum(extraAnalysis.tempToday, 1)} °C (€ TTC)`
             : ''
         }
       >
@@ -990,6 +1178,9 @@ export function DailyEntryView({
             target={model.kpi.obj_eur}
             fallbackSpend={totalEdfSpend}
           />
+        )}
+        {zoomedChart === 'extra' && extraAnalysis?.ready && (
+          <ExtraComparisonChart extra={extraAnalysis} />
         )}
       </ChartZoomModal>
     </div>

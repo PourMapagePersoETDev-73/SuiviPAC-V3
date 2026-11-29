@@ -1,7 +1,7 @@
 import React, { useContext, useState } from 'react';
 import { motion } from 'motion/react';
 import { ComputedDay, PacModel } from '../types/pac';
-import { fmtShortDateFr, frNum } from '../lib/pacEngine';
+import { DayExtraAnalysis, fmtShortDateFr, frNum } from '../lib/pacEngine';
 
 export const ChartExpandedContext = React.createContext(false);
 function useChartExpanded() {
@@ -1631,4 +1631,200 @@ export function ConsumptionGauge({
     </div>
   );
 }
+
+/* --------------------------------------------------------------------------
+ * 8. ExtraComparisonChart : Graphe bâton Extra (même température)
+ * -------------------------------------------------------------------------- */
+export function ExtraComparisonChart({ extra }: { extra: DayExtraAnalysis }) {
+  const expanded = useChartExpanded();
+  const [tip, setTip] = useState<TooltipState | null>(null);
+
+  if (!extra.ready || extra.depenseToday === null) {
+    return null;
+  }
+
+  interface ExtraBar {
+    key: string;
+    label: string;
+    sub: string;
+    value: number;
+    color: string;
+    detail: string;
+  }
+
+  const tLabel = `${frNum(extra.tempToday, 1)} °C`;
+  const bars: ExtraBar[] = [
+    {
+      key: 'today',
+      label: 'Aujourd’hui',
+      sub: tLabel,
+      value: extra.depenseToday,
+      color: COLORS.pac,
+      detail: `Abo ${frNum(extra.aboTtc, 2)} € + conso ${frNum(extra.varTodayEur, 2)} €`,
+    },
+  ];
+
+  if (extra.histMatchedEur !== null) {
+    bars.push({
+      key: 'hist',
+      label: `Jour à ~${frNum(extra.histMatchedAvgTemp ?? extra.tempToday, 1)}°`,
+      sub:
+        extra.histMatchedCount === 1
+          ? `1 j ${extra.histMatchedSource || 'N-1'}`
+          : `${extra.histMatchedCount} j ${extra.histMatchedSource || 'N-1'}`,
+      value: extra.histMatchedEur,
+      color: COLORS.gaz,
+      detail: extra.histMatchedLabel || `Journée à ~${tLabel}`,
+    });
+  }
+
+  if (extra.n1AdjustedEur !== null) {
+    bars.push({
+      key: 'n1adj',
+      label: `Extrapolé ${frNum(extra.tempToday, 1)}°`,
+      sub:
+        extra.tempN1Ref !== null
+          ? `${frNum(extra.tempN1Ref, 1)}→${frNum(extra.tempToday, 1)}°`
+          : tLabel,
+      value: extra.n1AdjustedEur,
+      color: COLORS.ref,
+      detail: extra.extrapSourceLabel || `Réf. N-1 ramenée à ${tLabel}`,
+    });
+  }
+
+  const W = 520;
+  const H = 228;
+  const m = { l: 44, r: 14, t: 24, b: 38 };
+  const pw = W - m.l - m.r;
+  const ph = H - m.t - m.b;
+
+  const yMax = niceMax(Math.max(...bars.map((b) => b.value)), 10);
+  const yPos = (v: number) => m.t + ph - (v / yMax) * ph;
+  const groupW = pw / bars.length;
+  const barW = Math.min(54, groupW * 0.48);
+
+  return (
+    <div
+      className={expanded ? 'relative select-none h-full flex flex-col' : 'relative select-none'}
+      onMouseLeave={() => setTip(null)}
+    >
+      <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 shrink-0">
+        {bars.map((b) => (
+          <span key={b.key} className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-xs" style={{ backgroundColor: b.color }} />
+            {b.label}
+          </span>
+        ))}
+      </div>
+
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className={expanded ? 'w-full flex-1 min-h-0 overflow-visible' : 'w-full h-[220px] overflow-visible'}
+      >
+        {[0, 0.25, 0.5, 0.75, 1].map((t, idx) => {
+          const val = yMax * t;
+          const y = yPos(val);
+          return (
+            <g key={idx}>
+              <line x1={m.l} x2={W - m.r} y1={y} y2={y} stroke={COLORS.grid} strokeWidth={1} />
+              <text
+                x={m.l - 6}
+                y={y + 3}
+                textAnchor="end"
+                fontSize={10}
+                fill={COLORS.axisText}
+                className="font-mono-num"
+              >
+                {frNum(val, yMax < 10 ? 1 : 0)} €
+              </text>
+            </g>
+          );
+        })}
+
+        {bars.map((b, i) => {
+          const cx = m.l + groupW * (i + 0.5);
+          const barH = Math.max(0, yPos(0) - yPos(b.value));
+          const diff = extra.depenseToday! - b.value;
+          const pct = b.value > 0 ? (diff / b.value) * 100 : null;
+
+          return (
+            <g
+              key={b.key}
+              className="cursor-pointer"
+              onMouseMove={(ev) => {
+                const rect = ev.currentTarget.ownerSVGElement?.getBoundingClientRect();
+                if (!rect) return;
+                setTip({
+                  x: ((cx - m.l) / pw) * rect.width,
+                  y: 26,
+                  containerWidth: rect.width,
+                  title: `${b.label} (${b.sub})`,
+                  lines: [
+                    { label: 'Montant TTC', value: `${frNum(b.value, 2)} €`, color: b.color },
+                    ...(b.key !== 'today' && pct !== null
+                      ? [
+                          {
+                            label: 'Écart aujourd’hui',
+                            value: `${frNum(diff, 2, true)} € (${frNum(pct, 0, true)} %)`,
+                            color: diff <= 0 ? COLORS.good : COLORS.bad,
+                          },
+                        ]
+                      : []),
+                    { label: 'Base', value: b.detail },
+                  ],
+                });
+              }}
+            >
+              <motion.rect
+                x={cx - barW / 2}
+                y={yPos(b.value)}
+                width={barW}
+                height={barH}
+                rx={4}
+                fill={b.color}
+                initial={{ opacity: 0, scaleY: 0 }}
+                animate={{ opacity: 1, scaleY: 1 }}
+                style={{ transformOrigin: `${cx}px ${yPos(0)}px` }}
+                transition={{ duration: 0.32, delay: i * 0.04, ease: [0.16, 1, 0.3, 1] }}
+              />
+              <text
+                x={cx}
+                y={yPos(b.value) - 6}
+                textAnchor="middle"
+                fontSize={11.5}
+                fontWeight={700}
+                fill={b.key === 'today' ? COLORS.pac : COLORS.navy}
+                className="font-mono-num"
+              >
+                {frNum(b.value, 2)} €
+              </text>
+              <text
+                x={cx}
+                y={H - 18}
+                textAnchor="middle"
+                fontSize={11}
+                fontWeight={600}
+                fill={COLORS.navy}
+              >
+                {b.label}
+              </text>
+              <text
+                x={cx}
+                y={H - 5}
+                textAnchor="middle"
+                fontSize={9.5}
+                fill={COLORS.axisText}
+                className="font-mono-num"
+              >
+                {b.sub}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+      <ChartTooltip tip={tip} width={520} />
+    </div>
+  );
+}
+
 

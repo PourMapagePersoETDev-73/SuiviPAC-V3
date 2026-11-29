@@ -858,4 +858,216 @@ export function getLatestEnteredDate(entries: EntriesMap): string | null {
   return keys[keys.length - 1];
 }
 
+export interface DayExtraAnalysis {
+  ready: boolean;
+  reason?: string;
+  tempToday: number | null;
+  depenseToday: number | null;
+  aboTtc: number;
+  varTodayEur: number | null;
+  effectiveKwhRate: number | null;
+
+  // Journée réelle à la même température (N-1 prioritaire, sinon archives avant PAC)
+  histMatchedEur: number | null;
+  histMatchedCount: number;
+  histMatchedAvgTemp: number | null;
+  histMatchedLabel: string | null;
+  histMatchedSource: 'N-1' | 'avant PAC' | null;
+
+  // Extrapolation N-1 à la même température
+  n1RefEur: number | null;
+  tempN1Ref: number | null;
+  n1AdjustedEur: number | null;
+  extrapSourceLabel: string | null;
+}
+
+export function computeDayExtra(
+  ref: ReferenceData,
+  _model: PacModel,
+  selectedDate: string,
+  entry: DayEntry | undefined,
+  computed: ComputedDay | null,
+  aboTtc = 0.99
+): DayExtraAnalysis {
+  const safeAbo = Number.isFinite(aboTtc) && aboTtc >= 0 ? aboTtc : 0.99;
+  const tempToday = entry?.temp ?? null;
+  const depenseToday = computed?.depense ?? null;
+
+  if (tempToday === null || depenseToday === null) {
+    return {
+      ready: false,
+      reason:
+        depenseToday === null
+          ? 'Renseignez la consommation ou dépense EDF du jour pour afficher Extra.'
+          : 'Renseignez la température extérieure du jour pour comparer à température équivalente.',
+      tempToday,
+      depenseToday,
+      aboTtc: safeAbo,
+      varTodayEur: null,
+      effectiveKwhRate: null,
+      histMatchedEur: null,
+      histMatchedCount: 0,
+      histMatchedAvgTemp: null,
+      histMatchedLabel: null,
+      histMatchedSource: null,
+      n1RefEur: null,
+      tempN1Ref: null,
+      n1AdjustedEur: null,
+      extrapSourceLabel: null,
+    };
+  }
+
+  const P = ref.params;
+  const varTodayEur = Math.max(0, depenseToday - safeAbo);
+  const effectiveKwhRate =
+    entry?.edf_kwh !== null && entry?.edf_kwh !== undefined && entry.edf_kwh > 0
+      ? varTodayEur / entry.edf_kwh
+      : null;
+
+  // 1. Points historiques avant PAC (N-1 prioritaire)
+  const n1Start = P.start ? edateIso(P.start, -12) : addDaysIso(selectedDate, -450);
+  const histPoints: Array<{ date: string; temp: number; cost: number; isN1: boolean }> = [];
+
+  for (const [dIso, t] of Object.entries(ref.meteo)) {
+    if (!Number.isFinite(t)) continue;
+    if (P.start && dIso >= P.start) continue;
+
+    let cost: number | null = null;
+    if (dIso in ref.n1_total && Number.isFinite(ref.n1_total[dIso])) {
+      cost = ref.n1_total[dIso];
+    } else if (
+      dIso in ref.enedis &&
+      dIso in ref.gaz &&
+      Number.isFinite(ref.enedis[dIso]) &&
+      Number.isFinite(ref.gaz[dIso])
+    ) {
+      cost = ref.enedis[dIso] * P.pe + P.abo + ref.gaz[dIso] * P.pg + P.abg;
+    }
+
+    if (cost !== null && Number.isFinite(cost)) {
+      const isN1 = P.start ? dIso >= n1Start && dIso < P.start : dIso in ref.n1_total;
+      histPoints.push({ date: dIso, temp: t, cost, isN1 });
+    }
+  }
+
+  const n1Points = histPoints.filter((p) => p.isN1);
+
+  // 2. Comparaison avec une journée réelle à la même température (N-1 en priorité)
+  const c1 = edateIso(selectedDate, -12);
+  const pickClosest = (
+    pool: Array<{ date: string; temp: number; cost: number; isN1: boolean }>,
+    tolerances: number[]
+  ) => {
+    for (const tol of tolerances) {
+      const hits = pool.filter((p) => Math.abs(p.temp - tempToday) <= tol);
+      if (hits.length > 0) return hits;
+    }
+    if (pool.length === 0) return [];
+    const sorted = [...pool].sort((a, b) => {
+      const dt = Math.abs(a.temp - tempToday) - Math.abs(b.temp - tempToday);
+      if (Math.abs(dt) > 1e-6) return dt;
+      return Math.abs(diffDaysIso(c1, a.date)) - Math.abs(diffDaysIso(c1, b.date));
+    });
+    return [sorted[0]];
+  };
+
+  let matched = pickClosest(n1Points, [0.3, 0.6, 1.0]);
+  let histMatchedSource: 'N-1' | 'avant PAC' | null = matched.length > 0 ? 'N-1' : null;
+  if (matched.length === 0) {
+    matched = pickClosest(histPoints, [0.5, 1.0]);
+    histMatchedSource = matched.length > 0 ? 'avant PAC' : null;
+  }
+
+  const histMatchedEur = matched.length ? mean(matched.map((p) => p.cost)) : null;
+  const histMatchedAvgTemp = matched.length ? mean(matched.map((p) => p.temp)) : null;
+  const histMatchedCount = matched.length;
+  let histMatchedLabel: string | null = null;
+  if (matched.length === 1 && histMatchedSource) {
+    histMatchedLabel = `Journée ${histMatchedSource} du ${fmtDateFr(matched[0].date)} (${frNum(matched[0].temp, 1)} °C)`;
+  } else if (matched.length > 1 && histMatchedSource) {
+    histMatchedLabel = `Moy. de ${matched.length} j ${histMatchedSource} à ~${frNum(histMatchedAvgTemp, 1)} °C`;
+  }
+
+  // 3. Sensibilité thermique avant PAC (€/DJU) pour extrapoler N-1 à T_today
+  const slopePool = n1Points.length >= 30 ? n1Points : histPoints;
+  let histBase: number | null = null;
+  let histSlopePerDju: number | null = null;
+  if (slopePool.length >= 8) {
+    const xs = slopePool.map((p) => djuOf(p.temp));
+    const ys = slopePool.map((p) => p.cost);
+    const meanX = mean(xs)!;
+    const meanY = mean(ys)!;
+    let sxx = 0;
+    let sxy = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const dx = xs[i] - meanX;
+      sxx += dx * dx;
+      sxy += dx * (ys[i] - meanY);
+    }
+    if (sxx > 4) {
+      const slope = sxy / sxx;
+      if (slope > 0.02) {
+        histSlopePerDju = Math.min(5, slope);
+        histBase = Math.max(0, meanY - histSlopePerDju * meanX);
+      }
+    }
+  }
+
+  // Température N-1 de référence : moyenne fenêtre ±fen (cohérente avec la réf. N-1)
+  const w = Math.round(P.fen);
+  const tempN1Ref =
+    winAvg(ref.meteo, c1, w) ??
+    (c1 in ref.meteo && Number.isFinite(ref.meteo[c1]) ? ref.meteo[c1] : null) ??
+    computed?.temp_ref ??
+    null;
+
+  const n1RefEur = computed?.ref_n1 ?? null;
+  const minPrePacFloor = safeAbo + P.abg;
+  const djuToday = djuOf(tempToday);
+
+  let n1AdjustedEur: number | null = null;
+  let extrapSourceLabel: string | null = null;
+  if (n1RefEur !== null && tempN1Ref !== null && histSlopePerDju !== null) {
+    n1AdjustedEur = Math.max(
+      minPrePacFloor,
+      n1RefEur + histSlopePerDju * (djuToday - djuOf(tempN1Ref))
+    );
+    extrapSourceLabel = `Réf. N-1 (${frNum(n1RefEur, 2)} € à ${frNum(tempN1Ref, 1)} °C) ramenée à ${frNum(tempToday, 1)} °C`;
+  } else if (
+    computed?.ref_mean !== null &&
+    computed?.ref_mean !== undefined &&
+    computed?.temp_ref !== null &&
+    histSlopePerDju !== null
+  ) {
+    n1AdjustedEur = Math.max(
+      minPrePacFloor,
+      computed.ref_mean + histSlopePerDju * (djuToday - djuOf(computed.temp_ref))
+    );
+    extrapSourceLabel = `Réf. N-1/2/3 (${frNum(computed.ref_mean, 2)} € à ${frNum(computed.temp_ref, 1)} °C) ramenée à ${frNum(tempToday, 1)} °C`;
+  } else if (histBase !== null && histSlopePerDju !== null) {
+    n1AdjustedEur = Math.max(minPrePacFloor, histBase + histSlopePerDju * djuToday);
+    extrapSourceLabel = `Extrapolation thermique avant PAC à ${frNum(tempToday, 1)} °C`;
+  }
+
+  return {
+    ready: true,
+    tempToday,
+    depenseToday,
+    aboTtc: safeAbo,
+    varTodayEur,
+    effectiveKwhRate,
+    histMatchedEur,
+    histMatchedCount,
+    histMatchedAvgTemp,
+    histMatchedLabel,
+    histMatchedSource,
+    n1RefEur,
+    tempN1Ref,
+    n1AdjustedEur,
+    extrapSourceLabel,
+  };
+}
+
+
+
 
