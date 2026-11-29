@@ -6,6 +6,7 @@ import {
   fmtShortDateFr,
   frNum,
   SeasonEquivGazAnalysis,
+  TempProfileAnalysis,
 } from '../lib/pacEngine';
 
 export const ChartExpandedContext = React.createContext(false);
@@ -2169,6 +2170,382 @@ export function SeasonEquivGazChart({
     </div>
   );
 }
+
+/* --------------------------------------------------------------------------
+ * 10. TempProfileChart : Profil PAC vs Gaz de -15 °C à +20 °C (auto-ajusté)
+ * -------------------------------------------------------------------------- */
+export function TempProfileChart({ analysis }: { analysis: TempProfileAnalysis }) {
+  const expanded = useChartExpanded();
+  const [tip, setTip] = useState<TooltipState | null>(null);
+  const [mode, setMode] = useState<'costs' | 'gain'>('costs');
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  if (!analysis.ready || analysis.points.length === 0) {
+    return (
+      <div
+        className={`flex items-center justify-center rounded-lg border border-dashed border-slate-200 bg-slate-50/50 px-6 text-center text-sm text-slate-500 ${
+          expanded ? 'h-full min-h-[245px]' : 'h-[245px]'
+        }`}
+      >
+        {analysis.reason || 'Données insuffisantes pour tracer le profil par température.'}
+      </div>
+    );
+  }
+
+  const pts = analysis.points; // -15 .. +20 (36 pts)
+  const W = 580;
+  const H = 255;
+  const m = { l: 48, r: 16, t: 24, b: 30 };
+  const pw = W - m.l - m.r;
+  const ph = H - m.t - m.b;
+
+  const isCosts = mode === 'costs';
+  const xMin = pts[0].temp;
+  const xMax = pts[pts.length - 1].temp;
+  const xPosTemp = (t: number) => m.l + ((t - xMin) / (xMax - xMin || 1)) * pw;
+
+  const allVals = isCosts
+    ? [
+        ...pts.flatMap((p) => [p.pacEur, p.gazEur]),
+        ...analysis.obsDots.filter((d) => d.temp >= xMin && d.temp <= xMax).map((d) => d.eur),
+      ]
+    : pts.map((p) => p.ecoEur);
+
+  const yMin = isCosts ? 0 : niceMin(Math.min(0, ...allVals));
+  const yMax = niceMax(Math.max(isCosts ? 10 : 2, ...allVals), isCosts ? 15 : 6);
+  const yPos = (v: number) => m.t + ph - ((v - yMin) / (yMax - yMin || 1)) * ph;
+
+  const buildPath = (vals: number[]) =>
+    vals
+      .map((v, i) => `${i === 0 ? 'M' : 'L'}${xPosTemp(pts[i].temp).toFixed(1)},${yPos(v).toFixed(1)}`)
+      .join(' ');
+
+  const gazD = isCosts ? buildPath(pts.map((p) => p.gazEur)) : '';
+  const pacD = isCosts ? buildPath(pts.map((p) => p.pacEur)) : '';
+
+  const minObs = analysis.minObservedTemp;
+  const extrapEndX =
+    minObs !== null && minObs > xMin ? Math.min(W - m.r, xPosTemp(minObs)) : null;
+
+  const slotW = pw / pts.length;
+  const barW = Math.max(4, slotW * 0.66);
+  const ticks = [-15, -10, -5, 0, 5, 10, 15, 20];
+
+  return (
+    <div
+      className={expanded ? 'relative select-none h-full flex flex-col' : 'relative select-none'}
+      onMouseLeave={() => {
+        setTip(null);
+        setHoverIdx(null);
+      }}
+    >
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+          {isCosts ? (
+            <>
+              <span className="flex items-center gap-1.5">
+                <span className="h-0.5 w-4" style={{ backgroundColor: COLORS.pac }} />
+                PAC estimée (€/j)
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-0.5 w-4" style={{ backgroundColor: COLORS.gaz }} />
+                Équivalent gaz (€/j)
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span
+                  className="h-2 w-2 rounded-full opacity-75"
+                  style={{ backgroundColor: COLORS.pac }}
+                />
+                Jours réels ({analysis.pacSampleCount})
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-xs" style={{ backgroundColor: COLORS.good }} />
+                Économie PAC (€/j)
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-xs" style={{ backgroundColor: COLORS.bad }} />
+                Gaz plus avantageux
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium">
+          <button
+            type="button"
+            onClick={() => setMode('costs')}
+            className={`rounded-md px-2.5 py-1 transition ${
+              isCosts
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Coût PAC vs Gaz
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('gain')}
+            className={`rounded-md px-2.5 py-1 transition ${
+              !isCosts
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            Gain / Perte (€/j)
+          </button>
+        </div>
+      </div>
+
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full h-[250px]'}
+        onMouseMove={(ev) => {
+          const rect = ev.currentTarget.getBoundingClientRect();
+          const relX = ((ev.clientX - rect.left) / rect.width) * W;
+          const idx = Math.max(
+            0,
+            Math.min(pts.length - 1, Math.round(((relX - m.l) / pw) * (pts.length - 1)))
+          );
+          const p = pts[idx];
+          if (!p) return;
+          setHoverIdx(idx);
+
+          const isExtrap = minObs !== null && p.temp < minObs;
+          const pct = p.gazEur > 0 ? (p.ecoEur / p.gazEur) * 100 : null;
+
+          setTip({
+            x: (xPosTemp(p.temp) / W) * rect.width,
+            y: 26,
+            containerWidth: rect.width,
+            title: `${p.temp} °C${isExtrap ? ' (extrapolé)' : ''}`,
+            lines: [
+              {
+                label: 'PAC estimée',
+                value: `${frNum(p.pacEur, 2)} €/j${
+                  p.copEst !== null ? ` · COP ${frNum(p.copEst, 2)}` : ''
+                }`,
+                color: COLORS.pac,
+              },
+              { label: 'Équivalent gaz', value: `${frNum(p.gazEur, 2)} €/j`, color: COLORS.gaz },
+              {
+                label: p.ecoEur >= 0 ? 'Gain PAC' : 'Surcoût PAC',
+                value: `${frNum(p.ecoEur, 2, true)} €/j${
+                  pct !== null ? ` (${frNum(-pct, 0, true)} %)` : ''
+                }`,
+                color: p.ecoEur >= 0 ? COLORS.good : COLORS.bad,
+              },
+              ...(p.obsCount > 0 && p.obsAvgEur !== null
+                ? [
+                    {
+                      label: `Observé (${p.obsCount} j)`,
+                      value: `${frNum(p.obsAvgEur, 2)} €/j`,
+                    },
+                  ]
+                : []),
+            ],
+          });
+        }}
+      >
+        {extrapEndX !== null && extrapEndX > m.l + 6 && (
+          <g>
+            <rect
+              x={m.l}
+              y={m.t}
+              width={extrapEndX - m.l}
+              height={ph}
+              fill={COLORS.faint}
+              fillOpacity={0.08}
+            />
+            <line
+              x1={extrapEndX}
+              x2={extrapEndX}
+              y1={m.t}
+              y2={H - m.b}
+              stroke={COLORS.faint}
+              strokeWidth={1}
+              strokeDasharray="3 3"
+            />
+            <text
+              x={m.l + 6}
+              y={m.t + 12}
+              fontSize={9.5}
+              fill={COLORS.axisText}
+            >
+              Extrapolation grand froid (&lt; {frNum(minObs, 1)} °C)
+            </text>
+          </g>
+        )}
+
+        {[0, 0.25, 0.5, 0.75, 1].map((t, idx) => {
+          const val = yMin + (yMax - yMin) * t;
+          const y = yPos(val);
+          return (
+            <g key={idx}>
+              <line x1={m.l} x2={W - m.r} y1={y} y2={y} stroke={COLORS.grid} />
+              <text
+                x={m.l - 6}
+                y={y + 3}
+                textAnchor="end"
+                fontSize={10}
+                fill={COLORS.axisText}
+                className="font-mono-num"
+              >
+                {frNum(val, yMax - yMin < 10 ? 1 : 0)} €
+              </text>
+            </g>
+          );
+        })}
+
+        {!isCosts && (
+          <line x1={m.l} x2={W - m.r} y1={yPos(0)} y2={yPos(0)} stroke={COLORS.faint} strokeWidth={1.2} />
+        )}
+
+        {analysis.breakEvenTemp !== null &&
+          analysis.breakEvenTemp >= xMin &&
+          analysis.breakEvenTemp <= xMax && (
+            <g>
+              <line
+                x1={xPosTemp(analysis.breakEvenTemp)}
+                x2={xPosTemp(analysis.breakEvenTemp)}
+                y1={m.t}
+                y2={H - m.b}
+                stroke={COLORS.warn}
+                strokeWidth={1.2}
+                strokeDasharray="4 3"
+              />
+              <text
+                x={xPosTemp(analysis.breakEvenTemp) + 4}
+                y={H - m.b - 6}
+                fontSize={9.5}
+                fontWeight={600}
+                fill={COLORS.warn}
+                className="font-mono-num"
+              >
+                Bascule ~{frNum(analysis.breakEvenTemp, 1)} °C
+              </text>
+            </g>
+          )}
+
+        {isCosts ? (
+          <>
+            {analysis.obsDots
+              .filter((d) => d.temp >= xMin && d.temp <= xMax)
+              .map((d) => (
+                <circle
+                  key={d.date}
+                  cx={xPosTemp(d.temp)}
+                  cy={yPos(d.eur)}
+                  r={2.5}
+                  fill={COLORS.pac}
+                  fillOpacity={0.42}
+                />
+              ))}
+            <motion.path
+              d={gazD}
+              fill="none"
+              stroke={COLORS.gaz}
+              strokeWidth={2.2}
+              initial={{ pathLength: 0, opacity: 0.4 }}
+              animate={{ pathLength: 1, opacity: 1 }}
+              transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+            />
+            <motion.path
+              d={pacD}
+              fill="none"
+              stroke={COLORS.pac}
+              strokeWidth={2.6}
+              initial={{ pathLength: 0, opacity: 0.4 }}
+              animate={{ pathLength: 1, opacity: 1 }}
+              transition={{ duration: 0.45, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
+            />
+          </>
+        ) : (
+          <>
+            {pts.map((p, i) => {
+              const cx = xPosTemp(p.temp);
+              const y0 = yPos(0);
+              const yv = yPos(p.ecoEur);
+              const color = p.ecoEur >= 0 ? COLORS.good : COLORS.bad;
+              return (
+                <motion.rect
+                  key={p.temp}
+                  x={cx - barW / 2}
+                  y={Math.min(y0, yv)}
+                  width={barW}
+                  height={Math.max(1.5, Math.abs(yv - y0))}
+                  rx={1.5}
+                  fill={color}
+                  fillOpacity={hoverIdx === i ? 1 : 0.82}
+                  initial={{ opacity: 0, scaleY: 0 }}
+                  animate={{ opacity: 1, scaleY: 1 }}
+                  style={{ transformOrigin: `${cx}px ${y0}px` }}
+                  transition={{
+                    duration: 0.28,
+                    delay: Math.min(i * 0.006, 0.18),
+                    ease: [0.16, 1, 0.3, 1],
+                  }}
+                />
+              );
+            })}
+          </>
+        )}
+
+        {ticks.map((t) => (
+          <text
+            key={t}
+            x={xPosTemp(t)}
+            y={H - 8}
+            textAnchor="middle"
+            fontSize={10}
+            fill={COLORS.axisText}
+            className="font-mono-num"
+          >
+            {t > 0 ? `+${t}°` : `${t}°`}
+          </text>
+        ))}
+
+        {hoverIdx !== null && pts[hoverIdx] && (
+          <g className="pointer-events-none">
+            <line
+              x1={xPosTemp(pts[hoverIdx].temp)}
+              x2={xPosTemp(pts[hoverIdx].temp)}
+              y1={m.t}
+              y2={H - m.b}
+              stroke={COLORS.faint}
+              strokeWidth={1}
+              strokeDasharray="3 3"
+            />
+            {isCosts && (
+              <>
+                <circle
+                  cx={xPosTemp(pts[hoverIdx].temp)}
+                  cy={yPos(pts[hoverIdx].gazEur)}
+                  r={3.5}
+                  fill={COLORS.gaz}
+                  stroke={COLORS.dotStroke}
+                  strokeWidth={1.2}
+                />
+                <circle
+                  cx={xPosTemp(pts[hoverIdx].temp)}
+                  cy={yPos(pts[hoverIdx].pacEur)}
+                  r={3.5}
+                  fill={COLORS.pac}
+                  stroke={COLORS.dotStroke}
+                  strokeWidth={1.2}
+                />
+              </>
+            )}
+          </g>
+        )}
+      </svg>
+      <ChartTooltip tip={tip} width={W} />
+    </div>
+  );
+}
+
 
 
 

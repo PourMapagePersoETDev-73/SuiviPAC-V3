@@ -31,6 +31,7 @@ import {
   computeDay,
   computeDayExtra,
   computeSeasonEquivGaz,
+  computeTempProfileCurve,
   fmtDateFr,
   fmtShortDateFr,
   frNum,
@@ -49,6 +50,7 @@ import {
   DayComparisonChart,
   ExtraComparisonChart,
   SeasonEquivGazChart,
+  TempProfileChart,
 } from './Charts';
 import { ChartZoomButton, ChartZoomModal } from './ChartZoomModal';
 
@@ -130,7 +132,7 @@ export function DailyEntryView({
   );
   const [awaitingExcelForReveal, setAwaitingExcelForReveal] = useState(false);
   const [zoomedChart, setZoomedChart] = useState<
-    'comparison' | 'gauge' | 'extra' | 'extra_season' | null
+    'comparison' | 'gauge' | 'extra' | 'extra_season' | 'extra_profile' | null
   >(null);
   const [aboTtcInput, setAboTtcInput] = useState<string>(() => {
     try {
@@ -261,6 +263,11 @@ export function DailyEntryView({
     const sinceIso = model.kpi.hy0 || '2026-09-15';
     return computeSeasonEquivGaz(reference, model, sinceIso, extraAboTtc);
   }, [reference, model, extraAboTtc]);
+
+  const tempProfile = React.useMemo(
+    () => computeTempProfileCurve(reference, model, extraAboTtc),
+    [reference, model, extraAboTtc]
+  );
 
   const estimatedEdfEur = React.useMemo(() => {
     if (!parsedEntry.entry) return null;
@@ -1019,7 +1026,7 @@ export function DailyEntryView({
           )}
         </section>
 
-        {(extraAnalysis || seasonEquivGaz.ready) && (
+        {(extraAnalysis || seasonEquivGaz.ready || tempProfile.ready) && (
           <section className="rounded-xl border border-slate-200 bg-white p-6">
             <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-100">
               <div>
@@ -1241,6 +1248,104 @@ export function DailyEntryView({
                 <SeasonEquivGazChart analysis={seasonEquivGaz} />
               </div>
             )}
+
+            {tempProfile.ready && (
+              <div
+                className={
+                  extraAnalysis || seasonEquivGaz.ready
+                    ? 'mt-6 pt-5 border-t border-slate-100'
+                    : 'mt-4'
+                }
+              >
+                <div className="flex items-start justify-between gap-2 mb-3">
+                  <div>
+                    <h4 className="text-sm font-semibold text-slate-900">
+                      Profil de rentabilité selon la température (-15 °C → +20 °C)
+                    </h4>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      S’ajuste automatiquement à vos {tempProfile.pacSampleCount} journées saisies (extrapolation physique COP &amp; besoin chaleur sous{' '}
+                      {frNum(tempProfile.minObservedTemp, 1)} °C)
+                    </p>
+                  </div>
+                  <ChartZoomButton onClick={() => setZoomedChart('extra_profile')} />
+                </div>
+
+                <div className="mb-4 grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-lg border border-slate-100 bg-slate-50/70 px-4 py-3">
+                  <div>
+                    <div className="text-xs text-slate-500">Zone la plus gagnante (€/j)</div>
+                    <div className="mt-0.5 text-lg font-bold font-mono-num text-emerald-700">
+                      {tempProfile.bestEuroZone
+                        ? `${tempProfile.bestEuroZone.minTemp} °C à ${tempProfile.bestEuroZone.maxTemp} °C`
+                        : '–'}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono-num">
+                      {tempProfile.bestEuroZone
+                        ? `pic à ${tempProfile.bestEuroZone.peakTemp} °C (${frNum(tempProfile.bestEuroZone.peakEcoEur, 2, true)} €/j)`
+                        : ''}
+                      {tempProfile.bestCopTemp
+                        ? ` · meilleur COP ${frNum(tempProfile.bestCopTemp.cop, 1)} vers ${tempProfile.bestCopTemp.temp} °C`
+                        : ''}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs text-slate-500">Seuil de bascule estimé</div>
+                    <div className="mt-0.5 text-lg font-bold font-mono-num text-slate-900">
+                      {tempProfile.breakEvenTemp !== null
+                        ? `~${frNum(tempProfile.breakEvenTemp, 1)} °C`
+                        : 'Toujours gagnant'}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {tempProfile.breakEvenTemp !== null
+                        ? 'En dessous, le gaz devient plus économique'
+                        : 'PAC plus économique que le gaz jusqu’à -15 °C'}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs text-slate-500">Grand froid extrapolé</div>
+                    <div className="mt-0.5 text-sm font-bold font-mono-num text-slate-900 space-y-0.5">
+                      {tempProfile.atMinus10 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>-10 °C :</span>
+                          <span
+                            className={
+                              tempProfile.atMinus10.ecoEur >= 0
+                                ? 'text-emerald-700'
+                                : 'text-red-700'
+                            }
+                          >
+                            {frNum(tempProfile.atMinus10.ecoEur, 2, true)} €/j
+                            {tempProfile.atMinus10.copEst !== null
+                              ? ` (COP ${frNum(tempProfile.atMinus10.copEst, 1)})`
+                              : ''}
+                          </span>
+                        </div>
+                      )}
+                      {tempProfile.atMinus15 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>-15 °C :</span>
+                          <span
+                            className={
+                              tempProfile.atMinus15.ecoEur >= 0
+                                ? 'text-emerald-700'
+                                : 'text-red-700'
+                            }
+                          >
+                            {frNum(tempProfile.atMinus15.ecoEur, 2, true)} €/j
+                            {tempProfile.atMinus15.copEst !== null
+                              ? ` (COP ${frNum(tempProfile.atMinus15.copEst, 1)})`
+                              : ''}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <TempProfileChart analysis={tempProfile} />
+              </div>
+            )}
           </section>
         )}
       </div>
@@ -1257,6 +1362,8 @@ export function DailyEntryView({
             ? `Extra — Comparatif à ${frNum(extraAnalysis.tempToday, 1)} °C (€ TTC)`
             : zoomedChart === 'extra_season' && seasonEquivGaz.ready
             ? `Extra — Depuis le ${fmtDateFr(seasonEquivGaz.sinceIso)} vs équivalent gaz à T° égale`
+            : zoomedChart === 'extra_profile' && tempProfile.ready
+            ? 'Extra — Profil de rentabilité PAC vs Gaz (-15 °C → +20 °C)'
             : ''
         }
       >
@@ -1273,6 +1380,9 @@ export function DailyEntryView({
         )}
         {zoomedChart === 'extra_season' && seasonEquivGaz.ready && (
           <SeasonEquivGazChart analysis={seasonEquivGaz} />
+        )}
+        {zoomedChart === 'extra_profile' && tempProfile.ready && (
+          <TempProfileChart analysis={tempProfile} />
         )}
       </ChartZoomModal>
     </div>

@@ -1332,6 +1332,315 @@ export function computeSeasonEquivGaz(
   };
 }
 
+export interface TempProfilePoint {
+  temp: number;
+  pacEur: number;
+  gazEur: number;
+  ecoEur: number; // gazEur - pacEur (>0 = gagnant PAC)
+  copEst: number | null;
+  obsCount: number;
+  obsAvgEur: number | null;
+}
+
+export interface TempProfileObsDot {
+  date: string;
+  temp: number;
+  eur: number;
+  cop: number | null;
+}
+
+export interface TempProfileAnalysis {
+  ready: boolean;
+  reason?: string;
+  pacSampleCount: number;
+  histSampleCount: number;
+  minObservedTemp: number | null;
+  maxObservedTemp: number | null;
+  points: TempProfilePoint[];
+  obsDots: TempProfileObsDot[];
+  bestEuroZone: { minTemp: number; maxTemp: number; peakTemp: number; peakEcoEur: number } | null;
+  bestCopTemp: { temp: number; cop: number } | null;
+  breakEvenTemp: number | null; // T° sous laquelle PAC <= Gaz (ou null si tjrs gagnante)
+  atMinus10: TempProfilePoint | null;
+  atMinus15: TempProfilePoint | null;
+  usesPhysicalCopModel: boolean;
+}
+
+export function computeTempProfileCurve(
+  ref: ReferenceData,
+  model: PacModel,
+  aboTtc = 0.99
+): TempProfileAnalysis {
+  const safeAbo = Number.isFinite(aboTtc) && aboTtc >= 0 ? aboTtc : 0.99;
+  const P = ref.params;
+
+  const entered = model.days.filter(
+    (d) =>
+      d.entry.temp !== null &&
+      d.depense !== null &&
+      Number.isFinite(d.entry.temp) &&
+      Number.isFinite(d.depense)
+  );
+
+  // Archives avant PAC (gaz + élec)
+  const n1Start = P.start ? edateIso(P.start, -12) : addDaysIso(todayIso(), -450);
+  const histPoints: Array<{ date: string; temp: number; cost: number; isN1: boolean }> = [];
+  for (const [dIso, t] of Object.entries(ref.meteo)) {
+    if (!Number.isFinite(t)) continue;
+    if (P.start && dIso >= P.start) continue;
+
+    let cost: number | null = null;
+    if (dIso in ref.n1_total && Number.isFinite(ref.n1_total[dIso])) {
+      cost = ref.n1_total[dIso];
+    } else if (
+      dIso in ref.enedis &&
+      dIso in ref.gaz &&
+      Number.isFinite(ref.enedis[dIso]) &&
+      Number.isFinite(ref.gaz[dIso])
+    ) {
+      cost = ref.enedis[dIso] * P.pe + P.abo + ref.gaz[dIso] * P.pg + P.abg;
+    }
+
+    if (cost !== null && Number.isFinite(cost)) {
+      const isN1 = P.start ? dIso >= n1Start && dIso < P.start : dIso in ref.n1_total;
+      histPoints.push({ date: dIso, temp: t, cost, isN1 });
+    }
+  }
+
+  if (entered.length < 5 || histPoints.length < 8) {
+    return {
+      ready: false,
+      reason:
+        entered.length < 5
+          ? 'Saisissez au moins 5 journées (température + EDF) pour calibrer le profil selon la température.'
+          : 'Importez vos archives météo et gaz pour comparer le profil PAC au gaz de -15 °C à +20 °C.',
+      pacSampleCount: entered.length,
+      histSampleCount: histPoints.length,
+      minObservedTemp: null,
+      maxObservedTemp: null,
+      points: [],
+      obsDots: [],
+      bestEuroZone: null,
+      bestCopTemp: null,
+      breakEvenTemp: null,
+      atMinus10: null,
+      atMinus15: null,
+      usesPhysicalCopModel: false,
+    };
+  }
+
+  const fitLinear = (xs: number[], ys: number[]): { base: number; slope: number } | null => {
+    if (xs.length < 4) return null;
+    const mx = mean(xs)!;
+    const my = mean(ys)!;
+    let sxx = 0;
+    let sxy = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const dx = xs[i] - mx;
+      sxx += dx * dx;
+      sxy += dx * (ys[i] - my);
+    }
+    if (sxx <= 1e-6) return null;
+    const slope = sxy / sxx;
+    return { base: my - slope * mx, slope };
+  };
+
+  // 1. Modèle Gaz (avant PAC) : DJU + lissage local empirique sur les plages bien couvertes
+  const n1Points = histPoints.filter((p) => p.isN1);
+  const gazPool = n1Points.length >= 30 ? n1Points : histPoints;
+  const gazDjuFit = fitLinear(
+    gazPool.map((p) => djuOf(p.temp)),
+    gazPool.map((p) => p.cost)
+  );
+  const gazBase = gazDjuFit ? Math.max(0, gazDjuFit.base) : safeAbo + P.abg;
+  const gazSlope = gazDjuFit ? Math.max(0.05, Math.min(5, gazDjuFit.slope)) : 0.65;
+  const minGazFloor = safeAbo + P.abg;
+
+  const estimateGazEur = (temp: number): number => {
+    const djuCost = Math.max(minGazFloor, gazBase + gazSlope * djuOf(temp));
+    const hits = histPoints.filter((p) => Math.abs(p.temp - temp) <= 1.2);
+    if (hits.length < 3) return djuCost;
+
+    let sw = 0;
+    let sc = 0;
+    for (const p of hits) {
+      const w = (1 - Math.abs(p.temp - temp) / 1.5) * (p.isN1 ? 1.25 : 1);
+      sw += w;
+      sc += w * p.cost;
+    }
+    const emp = sc / sw;
+    const blend = Math.min(1, hits.length / 8);
+    return Math.max(minGazFloor, blend * emp + (1 - blend) * djuCost);
+  };
+
+  // 2. Modèle PAC physique auto-ajusté : Besoin Q(T) + COP(T) = 1 + exp(a + b*T) + Hors PAC
+  const kwhRates = entered
+    .filter((d) => d.entry.edf_kwh !== null && d.entry.edf_kwh > 0 && d.depense! > safeAbo)
+    .map((d) => (d.depense! - safeAbo) / d.entry.edf_kwh!)
+    .sort((a, b) => a - b);
+  const kwhRate = kwhRates.length ? kwhRates[Math.floor(kwhRates.length / 2)] : P.pe;
+
+  const horsPacVals = entered
+    .map((d) => d.hors_pac)
+    .filter((x): x is number => x !== null && Number.isFinite(x) && x >= 0)
+    .sort((a, b) => a - b);
+  const horsPacMedian = horsPacVals.length
+    ? horsPacVals[Math.floor(horsPacVals.length / 2)]
+    : 0;
+
+  const prodDays = entered.filter(
+    (d) => d.entry.pac_prod !== null && Number.isFinite(d.entry.pac_prod) && d.entry.pac_prod >= 0
+  );
+  const copDays = entered.filter(
+    (d) =>
+      d.cop !== null &&
+      Number.isFinite(d.cop) &&
+      d.cop > 1.15 &&
+      d.cop < 12 &&
+      (d.entry.pac_conso ?? 0) >= 1.5
+  );
+
+  const qFit =
+    prodDays.length >= 6
+      ? fitLinear(
+          prodDays.map((d) => djuOf(d.entry.temp!)),
+          prodDays.map((d) => d.entry.pac_prod!)
+        )
+      : null;
+
+  const copFit =
+    copDays.length >= 6
+      ? fitLinear(
+          copDays.map((d) => d.entry.temp!),
+          copDays.map((d) => Math.log(d.cop! - 1))
+        )
+      : null;
+
+  const pacDjuFallback = fitLinear(
+    entered.map((d) => djuOf(d.entry.temp!)),
+    entered.map((d) => d.depense!)
+  );
+
+  const usesPhysicalCopModel = Boolean(
+    qFit && qFit.slope > 0.2 && copFit && horsPacVals.length >= 4
+  );
+
+  const qBase = qFit ? Math.max(0, qFit.base) : 0;
+  const qSlope = qFit ? Math.max(0.2, Math.min(25, qFit.slope)) : 6.8;
+
+  // Centroid calibration for COP(T) = 1 + exp(alpha + beta * T)
+  let copAlpha = 0.45;
+  let copBeta = 0.09;
+  if (copFit && copDays.length >= 6) {
+    const meanT = mean(copDays.map((d) => d.entry.temp!))!;
+    const meanLog = mean(copDays.map((d) => Math.log(d.cop! - 1)))!;
+    copBeta = Math.max(0.03, Math.min(0.2, copFit.slope));
+    copAlpha = meanLog - copBeta * meanT;
+  }
+
+  const estimateCop = (temp: number): number | null => {
+    if (!usesPhysicalCopModel) return null;
+    const raw = 1.0 + Math.exp(copAlpha + copBeta * temp);
+    return Math.max(1.05, Math.min(7.2, raw));
+  };
+
+  const estimatePacEur = (temp: number): number => {
+    if (usesPhysicalCopModel) {
+      const qKwh = Math.max(0, qBase + qSlope * djuOf(temp));
+      const cop = estimateCop(temp)!;
+      const pacConsoKwh = qKwh / cop;
+      return safeAbo + (pacConsoKwh + horsPacMedian) * kwhRate;
+    }
+    const base = pacDjuFallback ? Math.max(safeAbo, pacDjuFallback.base) : safeAbo;
+    const slope = pacDjuFallback ? Math.max(0.05, pacDjuFallback.slope) : 0.45;
+    return base + slope * djuOf(temp);
+  };
+
+  // 3. Courbe complète de -15 °C à +20 °C
+  const points: TempProfilePoint[] = [];
+  for (let t = -15; t <= 20; t++) {
+    const pacEur = estimatePacEur(t);
+    const gazEur = estimateGazEur(t);
+    const ecoEur = gazEur - pacEur;
+    const copEst = estimateCop(t);
+
+    const nearbyObs = entered.filter((d) => Math.abs(d.entry.temp! - t) <= 0.6);
+    points.push({
+      temp: t,
+      pacEur,
+      gazEur,
+      ecoEur,
+      copEst,
+      obsCount: nearbyObs.length,
+      obsAvgEur: nearbyObs.length ? mean(nearbyObs.map((d) => d.depense!)) : null,
+    });
+  }
+
+  const obsDots: TempProfileObsDot[] = entered.map((d) => ({
+    date: d.date,
+    temp: d.entry.temp!,
+    eur: d.depense!,
+    cop: d.cop,
+  }));
+
+  const tempsObs = entered.map((d) => d.entry.temp!);
+  const minObservedTemp = Math.min(...tempsObs);
+  const maxObservedTemp = Math.max(...tempsObs);
+
+  // Zone la plus économique en €/j
+  let bestIdx = 0;
+  for (let i = 1; i < points.length; i++) {
+    if (points[i].ecoEur > points[bestIdx].ecoEur) bestIdx = i;
+  }
+  const peakPt = points[bestIdx];
+  let bestEuroZone: TempProfileAnalysis['bestEuroZone'] = null;
+  if (peakPt && peakPt.ecoEur > 0) {
+    const thresh = peakPt.ecoEur * 0.78;
+    const goodPts = points.filter((p) => p.ecoEur >= thresh);
+    bestEuroZone = {
+      minTemp: Math.min(...goodPts.map((p) => p.temp)),
+      maxTemp: Math.max(...goodPts.map((p) => p.temp)),
+      peakTemp: peakPt.temp,
+      peakEcoEur: peakPt.ecoEur,
+    };
+  }
+
+  // Température de meilleur COP (sur les journées chauffées <= 15 °C)
+  const heatedWithCop = points.filter((p) => p.temp <= 15 && p.copEst !== null);
+  const bestCopPt = heatedWithCop.length
+    ? heatedWithCop.reduce((a, b) => (b.copEst! > a.copEst! ? b : a))
+    : null;
+
+  // Seuil de bascule (où ecoEur passe sous 0 € dans le froid)
+  let breakEvenTemp: number | null = null;
+  for (let i = points.length - 2; i >= 0; i--) {
+    const pHi = points[i + 1];
+    const pLo = points[i];
+    if (pHi.ecoEur >= 0 && pLo.ecoEur < 0) {
+      const frac = pHi.ecoEur / (pHi.ecoEur - pLo.ecoEur || 1);
+      breakEvenTemp = pHi.temp - frac;
+      break;
+    }
+  }
+
+  return {
+    ready: true,
+    pacSampleCount: entered.length,
+    histSampleCount: histPoints.length,
+    minObservedTemp,
+    maxObservedTemp,
+    points,
+    obsDots,
+    bestEuroZone,
+    bestCopTemp: bestCopPt ? { temp: bestCopPt.temp, cop: bestCopPt.copEst! } : null,
+    breakEvenTemp,
+    atMinus10: points.find((p) => p.temp === -10) ?? null,
+    atMinus15: points.find((p) => p.temp === -15) ?? null,
+    usesPhysicalCopModel,
+  };
+}
+
+
 
 
 
