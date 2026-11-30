@@ -1263,8 +1263,7 @@ export function DailyEntryView({
                       Profil de rentabilité selon la température (-15 °C → +20 °C)
                     </h4>
                     <p className="mt-0.5 text-xs text-slate-500">
-                      S’ajuste automatiquement à vos {tempProfile.pacSampleCount} journées saisies (extrapolation physique COP &amp; besoin chaleur sous{' '}
-                      {frNum(tempProfile.minObservedTemp, 1)} °C)
+                      Recalculé à chaque nouvelle saisie ({tempProfile.pacSampleCount} j) · Réf. N-1 (complétée N-2/N-3 si besoin) en chauffe extrapolée de -15 °C à +20 °C
                     </p>
                   </div>
                   <ChartZoomButton onClick={() => setZoomedChart('extra_profile')} />
@@ -1304,9 +1303,9 @@ export function DailyEntryView({
 
                   <div>
                     <div className="text-xs text-slate-500">Grand froid extrapolé</div>
-                    <div className="mt-0.5 text-sm font-bold font-mono-num text-slate-900 space-y-0.5">
+                    <div className="mt-0.5 text-xs sm:text-sm font-bold font-mono-num text-slate-900 space-y-1">
                       {tempProfile.atMinus10 && (
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
                           <span>-10 °C :</span>
                           <span
                             className={
@@ -1323,7 +1322,7 @@ export function DailyEntryView({
                         </div>
                       )}
                       {tempProfile.atMinus15 && (
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
                           <span>-15 °C :</span>
                           <span
                             className={

@@ -881,6 +881,129 @@ export interface DayExtraAnalysis {
   extrapSourceLabel: string | null;
 }
 
+interface PrePacArchivePoint {
+  date: string;
+  temp: number;
+  cost: number;
+  gazKwh: number | null;
+  isN1: boolean;
+  isHeated: boolean;
+}
+
+function buildPrePacArchive(
+  ref: ReferenceData,
+  anchorDate: string,
+  safeAbo: number
+): {
+  histPoints: PrePacArchivePoint[];
+  n1Points: PrePacArchivePoint[];
+  warmBaseEur: number;
+  ecsGazKwh: number;
+  minPrePacFloor: number;
+} {
+  const P = ref.params;
+  const n1Start = P.start ? edateIso(P.start, -12) : addDaysIso(anchorDate, -365);
+  const rawRows: Array<{
+    date: string;
+    temp: number;
+    n1Cost: number | null;
+    rawCost: number | null;
+    gazKwh: number | null;
+    isN1: boolean;
+  }> = [];
+  const deltas: number[] = [];
+
+  for (const [dIso, t] of Object.entries(ref.meteo)) {
+    if (!Number.isFinite(t)) continue;
+    if (P.start && dIso >= P.start) continue;
+
+    const n1Cost =
+      dIso in ref.n1_total && Number.isFinite(ref.n1_total[dIso])
+        ? ref.n1_total[dIso]
+        : null;
+    const rawCost =
+      dIso in ref.enedis &&
+      dIso in ref.gaz &&
+      Number.isFinite(ref.enedis[dIso]) &&
+      Number.isFinite(ref.gaz[dIso])
+        ? ref.enedis[dIso] * P.pe + P.abo + ref.gaz[dIso] * P.pg + P.abg
+        : null;
+
+    if (n1Cost === null && rawCost === null) continue;
+
+    const gazKwh =
+      dIso in ref.gaz && Number.isFinite(ref.gaz[dIso]) ? ref.gaz[dIso] : null;
+    const isN1 = P.start ? dIso >= n1Start && dIso < P.start : dIso in ref.n1_total;
+
+    if (isN1 && n1Cost !== null && rawCost !== null) {
+      deltas.push(n1Cost - rawCost);
+    }
+    rawRows.push({ date: dIso, temp: t, n1Cost, rawCost, gazKwh, isN1 });
+  }
+
+  let n1TariffDelta = 0;
+  if (deltas.length >= 10) {
+    const sorted = [...deltas].sort((a, b) => a - b);
+    const med = sorted[Math.floor(sorted.length / 2)];
+    if (Math.abs(med) > 0.05 && Math.abs(med) < 5) {
+      n1TariffDelta = med;
+    }
+  }
+
+  const minPrePacFloor = safeAbo + P.abg;
+  const prelim = rawRows.map((r) => ({
+    date: r.date,
+    temp: r.temp,
+    cost:
+      r.n1Cost !== null
+        ? r.n1Cost
+        : Math.max(minPrePacFloor, r.rawCost! + n1TariffDelta),
+    gazKwh: r.gazKwh,
+    isN1: r.isN1,
+  }));
+
+  const n1Prelim = prelim.filter((p) => p.isN1);
+  const basePool = n1Prelim.length >= 20 ? n1Prelim : prelim;
+  const warmPool = basePool.filter((p) => p.temp >= 18.0);
+  const warmCostsSorted = warmPool.map((p) => p.cost).sort((a, b) => a - b);
+  const warmBaseEur = warmCostsSorted.length
+    ? warmCostsSorted[Math.floor(warmCostsSorted.length / 2)]
+    : minPrePacFloor + 2.5;
+
+  const warmGazSorted = warmPool
+    .filter((p) => p.gazKwh !== null)
+    .map((p) => p.gazKwh!)
+    .sort((a, b) => a - b);
+  const ecsGazKwh = warmGazSorted.length
+    ? warmGazSorted[Math.floor(warmGazSorted.length / 2)]
+    : 2.0;
+
+  const histPoints: PrePacArchivePoint[] = prelim.map((p) => {
+    let isHeated = false;
+    if (p.temp <= 9.0) {
+      isHeated = true;
+    } else if (p.temp <= 16.5) {
+      if (p.gazKwh !== null) {
+        isHeated = p.gazKwh > Math.max(4.5, ecsGazKwh + 2.5);
+      } else {
+        const m = Number(p.date.slice(5, 7));
+        if (m >= 6 && m <= 8) isHeated = false;
+        else if (m === 5 || m === 9) isHeated = p.cost > warmBaseEur + 1.2;
+        else isHeated = true;
+      }
+    }
+    return { ...p, isHeated };
+  });
+
+  return {
+    histPoints,
+    n1Points: histPoints.filter((p) => p.isN1),
+    warmBaseEur,
+    ecsGazKwh,
+    minPrePacFloor,
+  };
+}
+
 export function computeDayExtra(
   ref: ReferenceData,
   _model: PacModel,
@@ -924,40 +1047,25 @@ export function computeDayExtra(
       ? varTodayEur / entry.edf_kwh
       : null;
 
-  // 1. Points historiques avant PAC (N-1 prioritaire)
-  const n1Start = P.start ? edateIso(P.start, -12) : addDaysIso(selectedDate, -450);
-  const histPoints: Array<{ date: string; temp: number; cost: number; isN1: boolean }> = [];
+  // 1. Points historiques avant PAC (N-1 prioritaire, N-2/N-3 alignés en tarif si besoin)
+  const { histPoints, n1Points, minPrePacFloor } = buildPrePacArchive(
+    ref,
+    selectedDate,
+    safeAbo
+  );
 
-  for (const [dIso, t] of Object.entries(ref.meteo)) {
-    if (!Number.isFinite(t)) continue;
-    if (P.start && dIso >= P.start) continue;
+  // En saison froide/tempérée (<= 16.5 °C), privilégier les journées en chauffe (hors jours froids d'été chaudière coupée)
+  const filterPool = (pool: PrePacArchivePoint[]) => {
+    if (tempToday > 16.5) return pool;
+    const heated = pool.filter((p) => p.isHeated);
+    return heated.length >= 6 ? heated : pool;
+  };
+  const n1MatchPool = filterPool(n1Points);
+  const allMatchPool = filterPool(histPoints);
 
-    let cost: number | null = null;
-    if (dIso in ref.n1_total && Number.isFinite(ref.n1_total[dIso])) {
-      cost = ref.n1_total[dIso];
-    } else if (
-      dIso in ref.enedis &&
-      dIso in ref.gaz &&
-      Number.isFinite(ref.enedis[dIso]) &&
-      Number.isFinite(ref.gaz[dIso])
-    ) {
-      cost = ref.enedis[dIso] * P.pe + P.abo + ref.gaz[dIso] * P.pg + P.abg;
-    }
-
-    if (cost !== null && Number.isFinite(cost)) {
-      const isN1 = P.start ? dIso >= n1Start && dIso < P.start : dIso in ref.n1_total;
-      histPoints.push({ date: dIso, temp: t, cost, isN1 });
-    }
-  }
-
-  const n1Points = histPoints.filter((p) => p.isN1);
-
-  // 2. Comparaison avec une journée réelle à la même température (N-1 en priorité)
+  // 2. Comparaison avec une journée réelle à la même température (N-1 prioritaire, sinon N-1/2/3)
   const c1 = edateIso(selectedDate, -12);
-  const pickClosest = (
-    pool: Array<{ date: string; temp: number; cost: number; isN1: boolean }>,
-    tolerances: number[]
-  ) => {
+  const pickClosest = (pool: PrePacArchivePoint[], tolerances: number[]) => {
     for (const tol of tolerances) {
       const hits = pool.filter((p) => Math.abs(p.temp - tempToday) <= tol);
       if (hits.length > 0) return hits;
@@ -971,10 +1079,21 @@ export function computeDayExtra(
     return [sorted[0]];
   };
 
-  let matched = pickClosest(n1Points, [0.3, 0.6, 1.0]);
+  let matched = n1MatchPool.filter((p) => Math.abs(p.temp - tempToday) <= 0.5);
   let histMatchedSource: 'N-1' | 'avant PAC' | null = matched.length > 0 ? 'N-1' : null;
+  if (matched.length < 2) {
+    const allTight = allMatchPool.filter((p) => Math.abs(p.temp - tempToday) <= 0.5);
+    if (allTight.length >= 2) {
+      matched = allTight;
+      histMatchedSource = 'avant PAC';
+    }
+  }
   if (matched.length === 0) {
-    matched = pickClosest(histPoints, [0.5, 1.0]);
+    matched = pickClosest(n1MatchPool, [0.8, 1.2]);
+    histMatchedSource = matched.length > 0 ? 'N-1' : null;
+  }
+  if (matched.length === 0) {
+    matched = pickClosest(allMatchPool, [0.8, 1.5]);
     histMatchedSource = matched.length > 0 ? 'avant PAC' : null;
   }
 
@@ -989,7 +1108,12 @@ export function computeDayExtra(
   }
 
   // 3. Sensibilité thermique avant PAC (€/DJU) pour extrapoler N-1 à T_today
-  const slopePool = n1Points.length >= 30 ? n1Points : histPoints;
+  const n1ColdCount = n1Points.filter((p) => p.temp <= 4).length;
+  const slopePoolBase =
+    n1Points.length >= 30 && n1ColdCount >= 6 ? n1Points : histPoints;
+  const slopePoolHeated = slopePoolBase.filter((p) => p.temp > 16.5 || p.isHeated);
+  const slopePool = slopePoolHeated.length >= 20 ? slopePoolHeated : slopePoolBase;
+
   let histBase: number | null = null;
   let histSlopePerDju: number | null = null;
   if (slopePool.length >= 8) {
@@ -1022,7 +1146,6 @@ export function computeDayExtra(
     null;
 
   const n1RefEur = computed?.ref_n1 ?? null;
-  const minPrePacFloor = safeAbo + P.abg;
   const djuToday = djuOf(tempToday);
 
   let n1AdjustedEur: number | null = null;
@@ -1112,40 +1235,12 @@ export function computeSeasonEquivGaz(
     (d) => d.date >= effectiveSince && d.depense !== null && Number.isFinite(d.depense)
   );
 
-  // 1. Points historiques avant PAC (N-1, N-2, N-3) avec température et coût gaz+élec
-  const n1Start = P.start ? edateIso(P.start, -12) : addDaysIso(effectiveSince, -365);
-  const histPoints: Array<{
-    date: string;
-    temp: number;
-    cost: number;
-    gazKwh: number | null;
-    isN1: boolean;
-  }> = [];
-
-  for (const [dIso, t] of Object.entries(ref.meteo)) {
-    if (!Number.isFinite(t)) continue;
-    if (P.start && dIso >= P.start) continue;
-
-    let cost: number | null = null;
-    if (dIso in ref.n1_total && Number.isFinite(ref.n1_total[dIso])) {
-      cost = ref.n1_total[dIso];
-    } else if (
-      dIso in ref.enedis &&
-      dIso in ref.gaz &&
-      Number.isFinite(ref.enedis[dIso]) &&
-      Number.isFinite(ref.gaz[dIso])
-    ) {
-      cost = ref.enedis[dIso] * P.pe + P.abo + ref.gaz[dIso] * P.pg + P.abg;
-    }
-
-    const gazKwh =
-      dIso in ref.gaz && Number.isFinite(ref.gaz[dIso]) ? ref.gaz[dIso] : null;
-
-    if (cost !== null && Number.isFinite(cost)) {
-      const isN1 = P.start ? dIso >= n1Start && dIso < P.start : dIso in ref.n1_total;
-      histPoints.push({ date: dIso, temp: t, cost, gazKwh, isN1 });
-    }
-  }
+  // 1. Points historiques avant PAC (N-1, N-2, N-3) alignés au tarif N-1
+  const { histPoints, n1Points, minPrePacFloor } = buildPrePacArchive(
+    ref,
+    effectiveSince,
+    safeAbo
+  );
 
   if (histPoints.length === 0) {
     return {
@@ -1166,8 +1261,6 @@ export function computeSeasonEquivGaz(
       points: [],
     };
   }
-
-  const n1Points = histPoints.filter((p) => p.isN1);
 
   // Régression DJU de repli pour les températures extrêmes sans assez d'archives proches
   const fitDju = (
@@ -1193,18 +1286,26 @@ export function computeSeasonEquivGaz(
     return { base, slope: clampedSlope };
   };
 
-  const slopePool = n1Points.length >= 30 ? n1Points : histPoints;
+  const n1ColdCount = n1Points.filter((p) => p.temp <= 4).length;
+  const slopeBase =
+    n1Points.length >= 30 && n1ColdCount >= 6 ? n1Points : histPoints;
+  const slopeHeated = slopeBase.filter((p) => p.temp > 16.5 || p.isHeated);
+  const slopePool = slopeHeated.length >= 20 ? slopeHeated : slopeBase;
+
   const costDjuModel = fitDju(slopePool.map((p) => ({ temp: p.temp, val: p.cost })));
-  const gazKwhDjuModel = fitDju(
-    histPoints
-      .filter((p) => p.gazKwh !== null)
-      .map((p) => ({ temp: p.temp, val: p.gazKwh! }))
+  const gazKwhPool = histPoints.filter(
+    (p) => p.gazKwh !== null && (p.temp > 16.5 || p.isHeated)
   );
-  const minPrePacFloor = safeAbo + P.abg;
+  const gazKwhDjuModel = fitDju(
+    (gazKwhPool.length >= 20
+      ? gazKwhPool
+      : histPoints.filter((p) => p.gazKwh !== null)
+    ).map((p) => ({ temp: p.temp, val: p.gazKwh! }))
+  );
 
   const estimateAtTemp = (temp: number): { eur: number | null; kwh: number | null } => {
     const weightedAvg = (
-      hits: typeof histPoints,
+      hits: PrePacArchivePoint[],
       scale: number,
       preferN1: boolean
     ): { eur: number; kwh: number | null } => {
@@ -1214,7 +1315,7 @@ export function computeSeasonEquivGaz(
       let sumKwh = 0;
       for (const p of hits) {
         const distW = Math.max(0.08, 1 - Math.abs(p.temp - temp) / scale);
-        const w = distW * (preferN1 && p.isN1 ? 1.25 : 1);
+        const w = distW * (preferN1 && p.isN1 ? 1.35 : 1);
         sumW += w;
         sumEur += w * p.cost;
         if (p.gazKwh !== null) {
@@ -1228,17 +1329,25 @@ export function computeSeasonEquivGaz(
       };
     };
 
-    const n1Tight = n1Points.filter((p) => Math.abs(p.temp - temp) <= 0.8);
+    const filterTempPool = (pool: PrePacArchivePoint[]) => {
+      if (temp > 16.5) return pool;
+      const heated = pool.filter((p) => p.isHeated);
+      return heated.length >= 6 ? heated : pool;
+    };
+    const n1Pool = filterTempPool(n1Points);
+    const allPool = filterTempPool(histPoints);
+
+    const n1Tight = n1Pool.filter((p) => Math.abs(p.temp - temp) <= 0.8);
     if (n1Tight.length >= 3) {
       return weightedAvg(n1Tight, 1.2, false);
     }
 
-    const allMid = histPoints.filter((p) => Math.abs(p.temp - temp) <= 1.0);
+    const allMid = allPool.filter((p) => Math.abs(p.temp - temp) <= 1.0);
     if (allMid.length >= 3) {
       return weightedAvg(allMid, 1.4, true);
     }
 
-    const allWide = histPoints.filter((p) => Math.abs(p.temp - temp) <= 1.8);
+    const allWide = allPool.filter((p) => Math.abs(p.temp - temp) <= 1.8);
     if (allWide.length >= 2) {
       return weightedAvg(allWide, 2.2, true);
     }
@@ -1382,30 +1491,9 @@ export function computeTempProfileCurve(
       Number.isFinite(d.depense)
   );
 
-  // Archives avant PAC (gaz + élec)
-  const n1Start = P.start ? edateIso(P.start, -12) : addDaysIso(todayIso(), -450);
-  const histPoints: Array<{ date: string; temp: number; cost: number; isN1: boolean }> = [];
-  for (const [dIso, t] of Object.entries(ref.meteo)) {
-    if (!Number.isFinite(t)) continue;
-    if (P.start && dIso >= P.start) continue;
-
-    let cost: number | null = null;
-    if (dIso in ref.n1_total && Number.isFinite(ref.n1_total[dIso])) {
-      cost = ref.n1_total[dIso];
-    } else if (
-      dIso in ref.enedis &&
-      dIso in ref.gaz &&
-      Number.isFinite(ref.enedis[dIso]) &&
-      Number.isFinite(ref.gaz[dIso])
-    ) {
-      cost = ref.enedis[dIso] * P.pe + P.abo + ref.gaz[dIso] * P.pg + P.abg;
-    }
-
-    if (cost !== null && Number.isFinite(cost)) {
-      const isN1 = P.start ? dIso >= n1Start && dIso < P.start : dIso in ref.n1_total;
-      histPoints.push({ date: dIso, temp: t, cost, isN1 });
-    }
-  }
+  // Archives avant PAC (N-1 prioritaire + N-2/N-3 alignés au tarif N-1 et filtrés sur la chauffe)
+  const { histPoints, n1Points, warmBaseEur, minPrePacFloor: minGazFloor } =
+    buildPrePacArchive(ref, todayIso(), safeAbo);
 
   if (entered.length < 5 || histPoints.length < 8) {
     return {
@@ -1429,131 +1517,307 @@ export function computeTempProfileCurve(
     };
   }
 
-  const fitLinear = (xs: number[], ys: number[]): { base: number; slope: number } | null => {
-    if (xs.length < 4) return null;
-    const mx = mean(xs)!;
-    const my = mean(ys)!;
+  const fitWeightedLinear = (
+    xs: number[],
+    ys: number[],
+    ws?: number[]
+  ): { base: number; slope: number } | null => {
+    if (xs.length < 3) return null;
+    let sw = 0;
+    let sx = 0;
+    let sy = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const w = ws ? ws[i] : 1;
+      if (w <= 0) continue;
+      sw += w;
+      sx += w * xs[i];
+      sy += w * ys[i];
+    }
+    if (sw <= 1e-9) return null;
+    const mx = sx / sw;
+    const my = sy / sw;
     let sxx = 0;
     let sxy = 0;
     for (let i = 0; i < xs.length; i++) {
+      const w = ws ? ws[i] : 1;
+      if (w <= 0) continue;
       const dx = xs[i] - mx;
-      sxx += dx * dx;
-      sxy += dx * (ys[i] - my);
+      sxx += w * dx * dx;
+      sxy += w * dx * (ys[i] - my);
     }
     if (sxx <= 1e-6) return null;
     const slope = sxy / sxx;
     return { base: my - slope * mx, slope };
   };
 
-  // 1. Modèle Gaz (avant PAC) : DJU + lissage local empirique sur les plages bien couvertes
-  const n1Points = histPoints.filter((p) => p.isN1);
-  const gazPool = n1Points.length >= 30 ? n1Points : histPoints;
-  const gazDjuFit = fitLinear(
-    gazPool.map((p) => djuOf(p.temp)),
-    gazPool.map((p) => p.cost)
-  );
-  const gazBase = gazDjuFit ? Math.max(0, gazDjuFit.base) : safeAbo + P.abg;
-  const gazSlope = gazDjuFit ? Math.max(0.05, Math.min(5, gazDjuFit.slope)) : 0.65;
-  const minGazFloor = safeAbo + P.abg;
-
-  const estimateGazEur = (temp: number): number => {
-    const djuCost = Math.max(minGazFloor, gazBase + gazSlope * djuOf(temp));
-    const hits = histPoints.filter((p) => Math.abs(p.temp - temp) <= 1.2);
-    if (hits.length < 3) return djuCost;
-
-    let sw = 0;
-    let sc = 0;
-    for (const p of hits) {
-      const w = (1 - Math.abs(p.temp - temp) / 1.5) * (p.isN1 ? 1.25 : 1);
-      sw += w;
-      sc += w * p.cost;
+  // Helper LOESS 1D (noyau gaussien serré bw=1.7°C, élargi uniquement si zone clairsemée)
+  const loessPredict = (
+    pts: Array<{ x: number; y: number; boost?: number }>,
+    targetX: number,
+    baseBw = 1.7
+  ): number | null => {
+    if (pts.length === 0) return null;
+    for (const bw of [baseBw, baseBw * 1.6, baseBw * 2.5]) {
+      const ws = pts.map((p) => {
+        const d = (p.x - targetX) / bw;
+        const g = Math.exp(-0.5 * d * d);
+        return g > 0.01 ? g * (p.boost ?? 1) : 0;
+      });
+      const sumW = ws.reduce((s, w) => s + w, 0);
+      const countActive = ws.filter((w) => w > 0.15).length;
+      if (sumW >= 1.4 && countActive >= 2) {
+        let mx = 0;
+        let sy = 0;
+        for (let i = 0; i < pts.length; i++) {
+          mx += ws[i] * (pts[i].x - targetX);
+          sy += ws[i] * pts[i].y;
+        }
+        mx /= sumW;
+        let varX = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const dx = pts[i].x - targetX - mx;
+          varX += ws[i] * dx * dx;
+        }
+        varX /= sumW;
+        if (varX >= 0.45 && countActive >= 3) {
+          const fit = fitWeightedLinear(
+            pts.map((p) => p.x - targetX),
+            pts.map((p) => p.y),
+            ws
+          );
+          if (fit) return fit.base;
+        }
+        return sy / sumW;
+      }
     }
-    const emp = sc / sw;
-    const blend = Math.min(1, hits.length / 8);
-    return Math.max(minGazFloor, blend * emp + (1 - blend) * djuCost);
+    const sorted = [...pts].sort((a, b) => Math.abs(a.x - targetX) - Math.abs(b.x - targetX));
+    return mean(sorted.slice(0, Math.min(3, sorted.length)).map((p) => p.y));
   };
 
-  // 2. Modèle PAC physique auto-ajusté : Besoin Q(T) + COP(T) = 1 + exp(a + b*T) + Hors PAC
+  // 1. Modèle Réf. gaz + élec :
+  // - N-1 prioritaire, complété automatiquement par N-2 et N-3 si N-1 manque de journées (ex. grand froid)
+  // - Exclut les journées fraîches d'été hors chauffe (chaudière coupée, ECS seule) qui écrasaient 11-16 °C
+  // - Extrapole linéairement la pente thermique de +20 °C à -15 °C
+  const n1HeatedPts = n1Points.filter((p) => p.isHeated);
+  const allHeatedPts = histPoints.filter((p) => p.isHeated);
+  const activeAllPts =
+    allHeatedPts.length >= 12
+      ? allHeatedPts
+      : histPoints.filter((p) => p.temp <= 15.5);
+  const activeN1Pts =
+    n1HeatedPts.length >= 12
+      ? n1HeatedPts
+      : n1Points.filter((p) => p.temp <= 15.5);
+
+  const n1ColdCount = activeN1Pts.filter((p) => p.temp <= 3.5).length;
+  const n23Boost = n1Points.length < 30 || n1ColdCount < 6 ? 1.1 : 0.45;
+  const fitGazPool = activeAllPts.length >= 12 ? activeAllPts : activeN1Pts;
+  const fitGazWeights = fitGazPool.map((p) => (p.isN1 ? 1.8 : n23Boost));
+
+  const gazLinFit = fitWeightedLinear(
+    fitGazPool.map((p) => p.temp),
+    fitGazPool.map((p) => p.cost),
+    fitGazWeights
+  );
+  const gazLinSlope = gazLinFit
+    ? Math.min(-0.2, Math.max(-2.5, gazLinFit.slope))
+    : -0.68;
+
+  let wSum = 0;
+  let wTemp = 0;
+  let wCost = 0;
+  for (let i = 0; i < fitGazPool.length; i++) {
+    const w = fitGazWeights[i];
+    wSum += w;
+    wTemp += w * fitGazPool[i].temp;
+    wCost += w * fitGazPool[i].cost;
+  }
+  const gazLinBase =
+    wSum > 0
+      ? wCost / wSum - gazLinSlope * (wTemp / wSum)
+      : warmBaseEur - gazLinSlope * 18;
+
+  const n1LoessPts = activeN1Pts.map((p) => ({ x: p.temp, y: p.cost }));
+  const allLoessPts = activeAllPts.map((p) => ({
+    x: p.temp,
+    y: p.cost,
+    boost: p.isN1 ? 1.8 : 1.0,
+  }));
+
+  const gazRawByTemp = new Map<number, number>();
+  for (let t = -15; t <= 20; t++) {
+    if (t >= 18) {
+      gazRawByTemp.set(t, Math.max(minGazFloor, warmBaseEur));
+      continue;
+    }
+
+    const linVal = Math.max(minGazFloor, warmBaseEur, gazLinBase + gazLinSlope * t);
+    if (t === 17) {
+      const prev16 = gazRawByTemp.get(16) ?? linVal;
+      const mid17 = 0.5 * prev16 + 0.5 * Math.max(minGazFloor, warmBaseEur);
+      gazRawByTemp.set(
+        t,
+        Math.max(minGazFloor, warmBaseEur, 0.55 * linVal + 0.45 * mid17)
+      );
+      continue;
+    }
+
+    const n1Near = activeN1Pts.filter((p) => Math.abs(p.temp - t) <= 2.0);
+    const allNear = activeAllPts.filter((p) => Math.abs(p.temp - t) <= 2.0);
+
+    if (n1Near.length >= 5) {
+      const loessVal = loessPredict(n1LoessPts, t, 2.2);
+      if (loessVal !== null) {
+        const wLoess = Math.min(0.65, (n1Near.length - 3) * 0.08);
+        gazRawByTemp.set(
+          t,
+          Math.max(minGazFloor, warmBaseEur, wLoess * loessVal + (1 - wLoess) * linVal)
+        );
+        continue;
+      }
+    } else if (allNear.length >= 4) {
+      const loessVal = loessPredict(allLoessPts, t, 2.2);
+      if (loessVal !== null) {
+        const wLoess = Math.min(0.6, (allNear.length - 2) * 0.08);
+        gazRawByTemp.set(
+          t,
+          Math.max(minGazFloor, warmBaseEur, wLoess * loessVal + (1 - wLoess) * linVal)
+        );
+        continue;
+      }
+    }
+    gazRawByTemp.set(t, linVal);
+  }
+
+  // Garantir la monotonie décroissante avec la température (plus il fait froid, plus la facture gaz monte)
+  for (let t = 17; t >= -15; t--) {
+    const cur = gazRawByTemp.get(t)!;
+    const warmer = gazRawByTemp.get(t + 1)!;
+    if (cur < warmer) {
+      gazRawByTemp.set(t, warmer);
+    }
+  }
+
+  const estimateGazEur = (temp: number): number => {
+    const rounded = Math.round(temp);
+    if (gazRawByTemp.has(rounded)) return gazRawByTemp.get(rounded)!;
+    return Math.max(minGazFloor, warmBaseEur, gazLinBase + gazLinSlope * temp);
+  };
+
+  // 2. Modèle PAC :
+  // - Dans la plage observée [minObs .. maxObs] : LOESS gaussien serré sur les journées réelles
+  // - Sous minObs (extrapolation grand froid) : modèle physique Q(T) / COP(T) calibré UNIQUEMENT sur les jours de chauffe
+  const tempsObs = entered.map((d) => d.entry.temp!);
+  const minObservedTemp = Math.min(...tempsObs);
+  const maxObservedTemp = Math.max(...tempsObs);
+
+  const pacLoessPts = entered.map((d) => ({ x: d.entry.temp!, y: d.depense! }));
+
   const kwhRates = entered
     .filter((d) => d.entry.edf_kwh !== null && d.entry.edf_kwh > 0 && d.depense! > safeAbo)
     .map((d) => (d.depense! - safeAbo) / d.entry.edf_kwh!)
     .sort((a, b) => a - b);
   const kwhRate = kwhRates.length ? kwhRates[Math.floor(kwhRates.length / 2)] : P.pe;
 
-  const horsPacVals = entered
-    .map((d) => d.hors_pac)
-    .filter((x): x is number => x !== null && Number.isFinite(x) && x >= 0)
-    .sort((a, b) => a - b);
-  const horsPacMedian = horsPacVals.length
-    ? horsPacVals[Math.floor(horsPacVals.length / 2)]
-    : 0;
-
-  const prodDays = entered.filter(
-    (d) => d.entry.pac_prod !== null && Number.isFinite(d.entry.pac_prod) && d.entry.pac_prod >= 0
-  );
-  const copDays = entered.filter(
+  // Jours actifs de chauffage (exclut l'intersaison chaude où seule l'ECS tourne et fausse la pente COP)
+  const heatingDays = entered.filter(
     (d) =>
+      d.entry.temp! <= 13.5 &&
       d.cop !== null &&
       Number.isFinite(d.cop) &&
       d.cop > 1.15 &&
-      d.cop < 12 &&
-      (d.entry.pac_conso ?? 0) >= 1.5
+      d.cop < 10 &&
+      (d.entry.pac_conso ?? 0) >= 4 &&
+      (d.entry.pac_prod ?? 0) >= 20
   );
 
   const qFit =
-    prodDays.length >= 6
-      ? fitLinear(
-          prodDays.map((d) => djuOf(d.entry.temp!)),
-          prodDays.map((d) => d.entry.pac_prod!)
+    heatingDays.length >= 4
+      ? fitWeightedLinear(
+          heatingDays.map((d) => d.entry.temp!),
+          heatingDays.map((d) => d.entry.pac_prod!)
         )
       : null;
 
+  // Pente thermique de besoin chaleur (kWh chaleur / °C, positive quand T baisse -> -slope)
+  const qSlopePerDeg = qFit ? Math.max(2.0, Math.min(18, -qFit.slope)) : 6.8;
+  const qAtAnchor =
+    qFit && heatingDays.length >= 4
+      ? Math.max(30, qFit.base + qFit.slope * minObservedTemp)
+      : Math.max(40, (18 - minObservedTemp) * 6.8);
+
+  // COP(T) = 1 + exp(alpha + beta * T) calibré strictement sur les jours de chauffe
   const copFit =
-    copDays.length >= 6
-      ? fitLinear(
-          copDays.map((d) => d.entry.temp!),
-          copDays.map((d) => Math.log(d.cop! - 1))
+    heatingDays.length >= 4
+      ? fitWeightedLinear(
+          heatingDays.map((d) => d.entry.temp!),
+          heatingDays.map((d) => Math.log(d.cop! - 1))
         )
       : null;
 
-  const pacDjuFallback = fitLinear(
-    entered.map((d) => djuOf(d.entry.temp!)),
-    entered.map((d) => d.depense!)
-  );
-
-  const usesPhysicalCopModel = Boolean(
-    qFit && qFit.slope > 0.2 && copFit && horsPacVals.length >= 4
-  );
-
-  const qBase = qFit ? Math.max(0, qFit.base) : 0;
-  const qSlope = qFit ? Math.max(0.2, Math.min(25, qFit.slope)) : 6.8;
-
-  // Centroid calibration for COP(T) = 1 + exp(alpha + beta * T)
-  let copAlpha = 0.45;
-  let copBeta = 0.09;
-  if (copFit && copDays.length >= 6) {
-    const meanT = mean(copDays.map((d) => d.entry.temp!))!;
-    const meanLog = mean(copDays.map((d) => Math.log(d.cop! - 1)))!;
-    copBeta = Math.max(0.03, Math.min(0.2, copFit.slope));
+  let copAlpha = 0.46;
+  let copBeta = 0.095;
+  if (copFit && heatingDays.length >= 4) {
+    const meanT = mean(heatingDays.map((d) => d.entry.temp!))!;
+    const meanLog = mean(heatingDays.map((d) => Math.log(d.cop! - 1)))!;
+    // Un COP de PAC air/eau évolue typiquement de ~0,06 à 0,14 en ln(COP-1) par °C
+    copBeta = Math.max(0.065, Math.min(0.15, copFit.slope));
     copAlpha = meanLog - copBeta * meanT;
   }
+
+  const usesPhysicalCopModel = heatingDays.length >= 4;
 
   const estimateCop = (temp: number): number | null => {
     if (!usesPhysicalCopModel) return null;
     const raw = 1.0 + Math.exp(copAlpha + copBeta * temp);
-    return Math.max(1.05, Math.min(7.2, raw));
+    return Math.max(1.15, Math.min(7.0, raw));
   };
 
+  // Valeur réelle lissée au point le plus froid observé (ex: ~1,6-2 °C -> ~12,9 €)
+  const anchorEmpPac =
+    loessPredict(pacLoessPts, minObservedTemp, 1.5) ??
+    mean(
+      entered
+        .filter((d) => d.entry.temp! <= minObservedTemp + 1.5)
+        .map((d) => d.depense!)
+    ) ??
+    safeAbo + 8;
+
+  const pacAnchorConso = usesPhysicalCopModel
+    ? qAtAnchor / estimateCop(minObservedTemp)!
+    : 0;
+
+  // Fallback pente si peu de jours de chauffe avec pac_prod/cop saisis
+  const coldEntered = entered.filter((d) => d.entry.temp! <= 12);
+  const coldCostFit =
+    coldEntered.length >= 4
+      ? fitWeightedLinear(
+          coldEntered.map((d) => d.entry.temp!),
+          coldEntered.map((d) => d.depense!)
+        )
+      : null;
+  const fallbackColdSlopePerDeg = coldCostFit
+    ? Math.max(0.55, Math.min(2.5, -coldCostFit.slope))
+    : 0.95;
+
   const estimatePacEur = (temp: number): number => {
-    if (usesPhysicalCopModel) {
-      const qKwh = Math.max(0, qBase + qSlope * djuOf(temp));
-      const cop = estimateCop(temp)!;
-      const pacConsoKwh = qKwh / cop;
-      return safeAbo + (pacConsoKwh + horsPacMedian) * kwhRate;
+    if (temp >= minObservedTemp) {
+      const emp = loessPredict(pacLoessPts, temp, 1.6);
+      return Math.max(safeAbo, emp ?? anchorEmpPac);
     }
-    const base = pacDjuFallback ? Math.max(safeAbo, pacDjuFallback.base) : safeAbo;
-    const slope = pacDjuFallback ? Math.max(0.05, pacDjuFallback.slope) : 0.45;
-    return base + slope * djuOf(temp);
+
+    // Extrapolation sous minObservedTemp : delta énergétique physique réel (Q/COP) * tarif kWh
+    if (usesPhysicalCopModel) {
+      const qT = Math.max(qAtAnchor, qAtAnchor + qSlopePerDeg * (minObservedTemp - temp));
+      const copT = estimateCop(temp)!;
+      const consoT = qT / copT;
+      const deltaKwh = Math.max(0, consoT - pacAnchorConso);
+      return anchorEmpPac + deltaKwh * kwhRate;
+    }
+
+    // Fallback convexe sans données COP détaillées
+    const dt = minObservedTemp - temp;
+    return anchorEmpPac + fallbackColdSlopePerDeg * dt * (1 + 0.025 * dt);
   };
 
   // 3. Courbe complète de -15 °C à +20 °C
@@ -1583,11 +1847,7 @@ export function computeTempProfileCurve(
     cop: d.cop,
   }));
 
-  const tempsObs = entered.map((d) => d.entry.temp!);
-  const minObservedTemp = Math.min(...tempsObs);
-  const maxObservedTemp = Math.max(...tempsObs);
-
-  // Zone la plus économique en €/j
+  // Zone la plus économique en €/j (plage contiguë autour du pic)
   let bestIdx = 0;
   for (let i = 1; i < points.length; i++) {
     if (points[i].ecoEur > points[bestIdx].ecoEur) bestIdx = i;
@@ -1596,17 +1856,20 @@ export function computeTempProfileCurve(
   let bestEuroZone: TempProfileAnalysis['bestEuroZone'] = null;
   if (peakPt && peakPt.ecoEur > 0) {
     const thresh = peakPt.ecoEur * 0.78;
-    const goodPts = points.filter((p) => p.ecoEur >= thresh);
+    let lo = bestIdx;
+    let hi = bestIdx;
+    while (lo > 0 && points[lo - 1].ecoEur >= thresh) lo--;
+    while (hi < points.length - 1 && points[hi + 1].ecoEur >= thresh) hi++;
     bestEuroZone = {
-      minTemp: Math.min(...goodPts.map((p) => p.temp)),
-      maxTemp: Math.max(...goodPts.map((p) => p.temp)),
+      minTemp: points[lo].temp,
+      maxTemp: points[hi].temp,
       peakTemp: peakPt.temp,
       peakEcoEur: peakPt.ecoEur,
     };
   }
 
-  // Température de meilleur COP (sur les journées chauffées <= 15 °C)
-  const heatedWithCop = points.filter((p) => p.temp <= 15 && p.copEst !== null);
+  // Température de meilleur COP (sur les journées chauffées <= 14 °C)
+  const heatedWithCop = points.filter((p) => p.temp <= 14 && p.copEst !== null);
   const bestCopPt = heatedWithCop.length
     ? heatedWithCop.reduce((a, b) => (b.copEst! > a.copEst! ? b : a))
     : null;

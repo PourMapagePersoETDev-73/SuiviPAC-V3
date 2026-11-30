@@ -2249,7 +2249,7 @@ export function TempProfileChart({ analysis }: { analysis: TempProfileAnalysis }
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="h-0.5 w-4" style={{ backgroundColor: COLORS.gaz }} />
-                Équivalent gaz (€/j)
+                Réf. N-1 gaz + élec (€/j)
               </span>
               <span className="flex items-center gap-1.5">
                 <span
@@ -2329,7 +2329,7 @@ export function TempProfileChart({ analysis }: { analysis: TempProfileAnalysis }
                 }`,
                 color: COLORS.pac,
               },
-              { label: 'Équivalent gaz', value: `${frNum(p.gazEur, 2)} €/j`, color: COLORS.gaz },
+              { label: 'Réf. N-1 (gaz+élec)', value: `${frNum(p.gazEur, 2)} €/j`, color: COLORS.gaz },
               {
                 label: p.ecoEur >= 0 ? 'Gain PAC' : 'Surcoût PAC',
                 value: `${frNum(p.ecoEur, 2, true)} €/j${
