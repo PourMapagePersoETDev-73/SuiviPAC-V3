@@ -1269,8 +1269,8 @@ export function DailyEntryView({
                   <ChartZoomButton onClick={() => setZoomedChart('extra_profile')} />
                 </div>
 
-                <div className="mb-4 grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-lg border border-slate-100 bg-slate-50/70 px-4 py-3">
-                  <div>
+                <div className="mb-4 grid grid-cols-1 md:grid-cols-12 gap-4 rounded-lg border border-slate-100 bg-slate-50/70 px-4 py-3">
+                  <div className="min-w-0 md:col-span-4">
                     <div className="text-xs text-slate-500">Zone la plus gagnante (€/j)</div>
                     <div className="mt-0.5 text-lg font-bold font-mono-num text-emerald-700">
                       {tempProfile.bestEuroZone
@@ -1287,7 +1287,7 @@ export function DailyEntryView({
                     </div>
                   </div>
 
-                  <div>
+                  <div className="min-w-0 md:col-span-3">
                     <div className="text-xs text-slate-500">Seuil de bascule estimé</div>
                     <div className="mt-0.5 text-lg font-bold font-mono-num text-slate-900">
                       {tempProfile.breakEvenTemp !== null
@@ -1301,40 +1301,48 @@ export function DailyEntryView({
                     </div>
                   </div>
 
-                  <div>
+                  <div className="min-w-0 md:col-span-5">
                     <div className="text-xs text-slate-500">Grand froid extrapolé</div>
-                    <div className="mt-0.5 text-xs sm:text-sm font-bold font-mono-num text-slate-900 space-y-1">
+                    <div className="mt-1 text-xs sm:text-sm font-bold font-mono-num text-slate-900 space-y-1.5">
                       {tempProfile.atMinus10 && (
-                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
-                          <span>-10 °C :</span>
-                          <span
-                            className={
-                              tempProfile.atMinus10.ecoEur >= 0
-                                ? 'text-emerald-700'
-                                : 'text-red-700'
-                            }
-                          >
-                            {frNum(tempProfile.atMinus10.ecoEur, 2, true)} €/j
-                            {tempProfile.atMinus10.copEst !== null
-                              ? ` (COP ${frNum(tempProfile.atMinus10.copEst, 1)})`
-                              : ''}
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="whitespace-nowrap shrink-0">-10 °C :</span>
+                          <span className="flex flex-wrap items-baseline justify-end gap-x-1.5 text-right">
+                            <span
+                              className={`whitespace-nowrap ${
+                                tempProfile.atMinus10.ecoEur >= 0
+                                  ? 'text-emerald-700'
+                                  : 'text-red-700'
+                              }`}
+                            >
+                              {frNum(tempProfile.atMinus10.ecoEur, 2, true)} €/j
+                            </span>
+                            {tempProfile.atMinus10.copEst !== null && (
+                              <span className="whitespace-nowrap text-[11px] font-medium text-slate-500">
+                                (COP {frNum(tempProfile.atMinus10.copEst, 1)})
+                              </span>
+                            )}
                           </span>
                         </div>
                       )}
                       {tempProfile.atMinus15 && (
-                        <div className="flex items-center justify-between gap-2 whitespace-nowrap">
-                          <span>-15 °C :</span>
-                          <span
-                            className={
-                              tempProfile.atMinus15.ecoEur >= 0
-                                ? 'text-emerald-700'
-                                : 'text-red-700'
-                            }
-                          >
-                            {frNum(tempProfile.atMinus15.ecoEur, 2, true)} €/j
-                            {tempProfile.atMinus15.copEst !== null
-                              ? ` (COP ${frNum(tempProfile.atMinus15.copEst, 1)})`
-                              : ''}
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="whitespace-nowrap shrink-0">-15 °C :</span>
+                          <span className="flex flex-wrap items-baseline justify-end gap-x-1.5 text-right">
+                            <span
+                              className={`whitespace-nowrap ${
+                                tempProfile.atMinus15.ecoEur >= 0
+                                  ? 'text-emerald-700'
+                                  : 'text-red-700'
+                              }`}
+                            >
+                              {frNum(tempProfile.atMinus15.ecoEur, 2, true)} €/j
+                            </span>
+                            {tempProfile.atMinus15.copEst !== null && (
+                              <span className="whitespace-nowrap text-[11px] font-medium text-slate-500">
+                                (COP {frNum(tempProfile.atMinus15.copEst, 1)})
+                              </span>
+                            )}
                           </span>
                         </div>
                       )}

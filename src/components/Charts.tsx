@@ -2067,7 +2067,8 @@ export function SeasonEquivGazChart({
                       ease: [0.16, 1, 0.3, 1],
                     }}
                   />
-                  {(i % step === 0 || i === pts.length - 1) && (
+                  {((i % step === 0 && pts.length - 1 - i >= Math.max(4, Math.ceil(step * 0.55))) ||
+                    i === pts.length - 1) && (
                     <text x={cx} y={H - 8} textAnchor="middle" fontSize={10} fill={COLORS.axisText}>
                       {fmtShortDateFr(p.date)}
                     </text>
@@ -2116,7 +2117,8 @@ export function SeasonEquivGazChart({
               transition={{ duration: 0.45, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
             />
             {pts.map((p, i) =>
-              i % step === 0 || i === pts.length - 1 ? (
+              (i % step === 0 && pts.length - 1 - i >= Math.max(4, Math.ceil(step * 0.55))) ||
+              i === pts.length - 1 ? (
                 <text
                   key={p.date}
                   x={xPos(i)}
