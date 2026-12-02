@@ -1,6 +1,39 @@
 import React, { useState } from 'react';
-import { Download, Smartphone, WifiOff } from 'lucide-react';
-import { useOnlineStatus, usePWAInstall } from '../hooks/usePWA';
+import { Download, RefreshCw, Smartphone, WifiOff } from 'lucide-react';
+import { useAppUpdate, useOnlineStatus, usePWAInstall } from '../hooks/usePWA';
+
+export function AppUpdateButton({
+  variant = 'light',
+  compact = false,
+}: {
+  variant?: 'light' | 'teal';
+  compact?: boolean;
+}) {
+  const { updating, statusMsg, checkAndUpdate } = useAppUpdate();
+
+  const btnStyle =
+    variant === 'teal'
+      ? 'border border-white/25 bg-white/12 text-white hover:bg-white/22'
+      : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900';
+
+  return (
+    <button
+      type="button"
+      onClick={() => void checkAndUpdate()}
+      disabled={updating}
+      title="Vérifier et appliquer la dernière mise à jour"
+      aria-label="Mettre à jour l’application"
+      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${btnStyle}`}
+    >
+      <RefreshCw className={`h-3 w-3 shrink-0 ${updating ? 'animate-spin' : ''}`} />
+      {(!compact || statusMsg || updating) && (
+        <span>
+          {statusMsg ? statusMsg : updating ? 'MàJ…' : 'MàJ'}
+        </span>
+      )}
+    </button>
+  );
+}
 
 export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();

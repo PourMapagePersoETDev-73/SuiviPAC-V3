@@ -82,3 +82,65 @@ export function useOnlineStatus(): boolean {
 
   return isOnline;
 }
+
+export function useAppUpdate() {
+  const [updating, setUpdating] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const checkAndUpdate = async () => {
+    if (updating) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setStatusMsg('Hors ligne');
+      window.setTimeout(() => setStatusMsg(null), 2500);
+      return;
+    }
+
+    setUpdating(true);
+    setStatusMsg(null);
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 6000);
+      try {
+        const res = await fetch(`./?sw_refresh=${Date.now()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          throw new Error('Réponse serveur invalide');
+        }
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(
+          regs.map(async (reg) => {
+            try {
+              await reg.update();
+              if (reg.waiting) {
+                reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+              }
+            } catch {
+              // Ignore individual registration update errors
+            }
+          })
+        );
+      }
+
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((key) => caches.delete(key)));
+      }
+
+      window.location.reload();
+    } catch {
+      setUpdating(false);
+      setStatusMsg('Réseau indisponible');
+      window.setTimeout(() => setStatusMsg(null), 2500);
+    }
+  };
+
+  return { updating, statusMsg, checkAndUpdate };
+}

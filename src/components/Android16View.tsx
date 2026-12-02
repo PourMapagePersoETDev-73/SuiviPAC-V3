@@ -23,7 +23,7 @@ import {
   TrendingUp,
   Wifi,
 } from 'lucide-react';
-import { PWAInstallButton } from './PWAStatus';
+import { AppUpdateButton, PWAInstallButton } from './PWAStatus';
 import {
   ConsumptionGoals,
   GoalPeriod,
@@ -33,9 +33,13 @@ import {
 } from '../types/pac';
 import {
   analyzePeriodBudget,
+  computeDayExtra,
+  computeSeasonEquivGaz,
+  computeTempProfileCurve,
   fmtDateFr,
   frNum,
   parseEcsCycles,
+  parseFrFloat,
 } from '../lib/pacEngine';
 import {
   AnnualSavingsGauge,
@@ -45,8 +49,11 @@ import {
   CumulativeSpendChart,
   DailySpendChart,
   DayComparisonChart,
+  ExtraComparisonChart,
   HeatingYearChart,
   MonthlySavingsChart,
+  SeasonEquivGazChart,
+  TempProfileChart,
 } from './Charts';
 import { APP_VERSION } from '../lib/version';
 
@@ -122,9 +129,11 @@ export function Android16View({
   const [selectedYm, setSelectedYm] = useState<string>(() =>
     monthOptions.length ? monthOptions[0].ym : '2026-11'
   );
+  const userPickedMonthRef = React.useRef(false);
 
   React.useEffect(() => {
-    if (monthOptions.length && !monthOptions.some((o) => o.ym === selectedYm)) {
+    if (!monthOptions.length) return;
+    if (!userPickedMonthRef.current || !monthOptions.some((o) => o.ym === selectedYm)) {
       setSelectedYm(monthOptions[0].ym);
     }
   }, [monthOptions, selectedYm]);
@@ -139,6 +148,46 @@ export function Android16View({
     const override = consumptionGoals.monthly.byMonth?.[selectedYm]?.edf_eur;
     return override !== undefined ? override : consumptionGoals.monthly.edf_eur;
   }, [period, selectedYm, consumptionGoals]);
+
+  const secondaryEuroTarget = useMemo(
+    () =>
+      budgetAnalysis.n1FullPeriodEur !== null
+        ? Math.round(budgetAnalysis.n1FullPeriodEur)
+        : null,
+    [budgetAnalysis.n1FullPeriodEur]
+  );
+
+  const extraAboTtc = useMemo(() => {
+    try {
+      const raw = localStorage.getItem('suivi_pac_extra_abo_ttc_v1') || '0,99';
+      const parsed = parseFrFloat(raw);
+      return parsed !== null && parsed >= 0 ? parsed : 0.99;
+    } catch {
+      return 0.99;
+    }
+  }, []);
+
+  const extraAnalysis = useMemo(() => {
+    if (!activeDay) return null;
+    return computeDayExtra(
+      reference,
+      model,
+      activeDay.date,
+      activeDay.entry,
+      activeDay,
+      extraAboTtc
+    );
+  }, [reference, model, activeDay, extraAboTtc]);
+
+  const seasonEquivGaz = useMemo(() => {
+    const sinceIso = model.kpi.hy0 || '2026-09-15';
+    return computeSeasonEquivGaz(reference, model, sinceIso, extraAboTtc);
+  }, [reference, model, extraAboTtc]);
+
+  const tempProfile = useMemo(
+    () => computeTempProfileCurve(reference, model, extraAboTtc),
+    [reference, model, extraAboTtc]
+  );
 
   const monthClimateStats = useMemo(() => {
     const map = new Map<string, { avgTemp: number | null; deltaTemp: number | null }>();
@@ -231,12 +280,15 @@ export function Android16View({
                 </span>
               )}
             </div>
-            <h2 className="font-display text-lg font-bold tracking-tight truncate flex items-baseline gap-2">
-              <span>Suivi PAC</span>
-              <span className="text-xs font-mono-num font-semibold text-teal-100/90">
-                {APP_VERSION}
-              </span>
-            </h2>
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="font-display text-lg font-bold tracking-tight truncate flex items-baseline gap-1.5">
+                <span>Suivi PAC</span>
+                <span className="text-xs font-mono-num font-semibold text-teal-100/90">
+                  {APP_VERSION}
+                </span>
+              </h2>
+              <AppUpdateButton variant="teal" compact />
+            </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <div className="text-right text-[11px] font-mono-num text-teal-50/90">
@@ -527,11 +579,58 @@ export function Android16View({
               </div>
             </div>
 
-            {/* Jauge Budget € */}
-            <div className="rounded-3xl bg-white p-4 border border-slate-200/70">
+            {/* Jauge Budget € avec double plafond et sélecteur de mois */}
+            <div className="rounded-3xl bg-white p-4 border border-slate-200/70 space-y-3">
+              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setPeriod('monthly')}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                      period === 'monthly'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Mensuel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPeriod('annual')}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                      period === 'annual'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Annuel
+                  </button>
+                </div>
+
+                {period === 'monthly' && monthOptions.length > 0 && (
+                  <select
+                    value={selectedYm}
+                    aria-label="Mois du budget EDF"
+                    onChange={(ev) => {
+                      userPickedMonthRef.current = true;
+                      setSelectedYm(ev.target.value);
+                    }}
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-mono-num font-semibold text-slate-800 focus:border-teal-700 focus:outline-none"
+                  >
+                    {monthOptions.map((o) => (
+                      <option key={o.ym} value={o.ym}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
               <ConsumptionGauge
                 actual={budgetAnalysis.actualEur}
                 target={euroTarget}
+                secondaryTarget={secondaryEuroTarget}
+                secondaryLabel="N-1"
                 unit="€"
                 label="Budget EDF"
                 periodLabel={budgetAnalysis.periodLabel}
@@ -546,6 +645,27 @@ export function Android16View({
                     : 'Proj. prorata'
                 }
               />
+
+              {secondaryEuroTarget !== null && (
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-center font-mono-num">
+                  <div className="rounded-xl bg-slate-50 px-2.5 py-2">
+                    <div className="text-[10px] text-slate-500">
+                      Plafond 1 · Objectif (−{frNum(k.obj_pct * 100, 0)} %)
+                    </div>
+                    <div className="mt-0.5 text-xs font-bold text-emerald-700">
+                      {frNum(euroTarget, 0)} €
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 px-2.5 py-2">
+                    <div className="text-[10px] text-slate-500">
+                      Plafond 2 · Réf. N-1
+                    </div>
+                    <div className="mt-0.5 text-xs font-bold text-slate-900">
+                      {frNum(secondaryEuroTarget, 0)} €
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </motion.div>
         )}
@@ -587,8 +707,12 @@ export function Android16View({
               {period === 'monthly' && monthOptions.length > 0 && (
                 <select
                   value={selectedYm}
-                  onChange={(ev) => setSelectedYm(ev.target.value)}
-                  className="h-8 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-mono-num font-semibold text-slate-800"
+                  aria-label="Mois du suivi climat"
+                  onChange={(ev) => {
+                    userPickedMonthRef.current = true;
+                    setSelectedYm(ev.target.value);
+                  }}
+                  className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-mono-num font-semibold text-slate-800"
                 >
                   {monthOptions.map((o) => (
                     <option key={o.ym} value={o.ym}>
@@ -761,6 +885,150 @@ export function Android16View({
               </div>
               <CopChart model={model} />
             </div>
+
+            {extraAnalysis?.ready && (
+              <div className="rounded-3xl bg-white p-4 border border-slate-200/70 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-slate-900">
+                    7. Extra — Comparatif à {frNum(extraAnalysis.tempToday, 1)} °C
+                  </div>
+                  <span className="text-[11px] font-mono-num text-slate-500">
+                    {activeDay ? fmtDateFr(activeDay.date) : ''}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center font-mono-num">
+                  <div className="rounded-2xl bg-slate-50 px-2 py-2">
+                    <div className="text-[10px] text-slate-500">Aujourd’hui</div>
+                    <div className="mt-0.5 text-xs font-bold text-slate-900">
+                      {frNum(extraAnalysis.depenseToday, 2)} €
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 px-2 py-2">
+                    <div className="text-[10px] text-slate-500">
+                      Jour ~{frNum(extraAnalysis.histMatchedAvgTemp ?? extraAnalysis.tempToday, 1)}°
+                    </div>
+                    <div className="mt-0.5 text-xs font-bold text-slate-900">
+                      {extraAnalysis.histMatchedEur !== null
+                        ? `${frNum(extraAnalysis.histMatchedEur, 2)} €`
+                        : '–'}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 px-2 py-2">
+                    <div className="text-[10px] text-slate-500">N-1 extrap.</div>
+                    <div className="mt-0.5 text-xs font-bold text-slate-900">
+                      {extraAnalysis.n1AdjustedEur !== null
+                        ? `${frNum(extraAnalysis.n1AdjustedEur, 2)} €`
+                        : '–'}
+                    </div>
+                  </div>
+                </div>
+                <ExtraComparisonChart extra={extraAnalysis} />
+              </div>
+            )}
+
+            {seasonEquivGaz.ready && (
+              <div className="rounded-3xl bg-white p-4 border border-slate-200/70 space-y-3">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900">
+                    8. Extra — Depuis le {fmtDateFr(seasonEquivGaz.sinceIso)} vs équivalent gaz
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">
+                    Comparatif à température égale ({seasonEquivGaz.daysCompared} j)
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center font-mono-num">
+                  <div className="rounded-2xl bg-slate-50 px-2 py-2">
+                    <div className="text-[10px] text-slate-500">Réel PAC</div>
+                    <div className="mt-0.5 text-xs font-bold text-slate-900">
+                      {frNum(seasonEquivGaz.totalReelEur, 0)} €
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 px-2 py-2">
+                    <div className="text-[10px] text-slate-500">Équiv. gaz</div>
+                    <div className="mt-0.5 text-xs font-bold text-slate-900">
+                      {frNum(seasonEquivGaz.totalGazEquivEur, 0)} €
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-[#E3F2EF] px-2 py-2">
+                    <div className="text-[10px] text-teal-900/75">Éco. météo</div>
+                    <div
+                      className={`mt-0.5 text-xs font-bold ${
+                        seasonEquivGaz.totalEcoEur >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {frNum(seasonEquivGaz.totalEcoEur, 0, true)} €
+                    </div>
+                  </div>
+                </div>
+                <SeasonEquivGazChart analysis={seasonEquivGaz} />
+              </div>
+            )}
+
+            {tempProfile.ready && (
+              <div className="rounded-3xl bg-white p-4 border border-slate-200/70 space-y-3">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900">
+                    9. Extra — Profil PAC vs Gaz (-15 °C → +20 °C)
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">
+                    Recalculé sur {tempProfile.pacSampleCount} jours saisis · Réf. N-1 (complétée N-2/N-3)
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs font-mono-num">
+                  <div className="rounded-2xl bg-slate-50 p-2.5">
+                    <div className="text-[10px] text-slate-500 font-sans">Zone gagnante</div>
+                    <div className="mt-0.5 font-bold text-emerald-700">
+                      {tempProfile.bestEuroZone
+                        ? `${tempProfile.bestEuroZone.minTemp} °C à ${tempProfile.bestEuroZone.maxTemp} °C`
+                        : '–'}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-500">
+                      {tempProfile.breakEvenTemp !== null
+                        ? `Bascule ~${frNum(tempProfile.breakEvenTemp, 1)} °C`
+                        : 'Gagnant jusqu’à -15 °C'}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 p-2.5 space-y-1">
+                    <div className="text-[10px] text-slate-500 font-sans">Grand froid extrapolé</div>
+                    {tempProfile.atMinus10 && (
+                      <div className="flex items-baseline justify-between gap-1 text-[11px]">
+                        <span className="text-slate-600">-10 °C :</span>
+                        <span
+                          className={`font-bold ${
+                            tempProfile.atMinus10.ecoEur >= 0
+                              ? 'text-emerald-700'
+                              : 'text-red-700'
+                          }`}
+                        >
+                          {frNum(tempProfile.atMinus10.ecoEur, 2, true)} €
+                          {tempProfile.atMinus10.copEst !== null
+                            ? ` (${frNum(tempProfile.atMinus10.copEst, 1)})`
+                            : ''}
+                        </span>
+                      </div>
+                    )}
+                    {tempProfile.atMinus15 && (
+                      <div className="flex items-baseline justify-between gap-1 text-[11px]">
+                        <span className="text-slate-600">-15 °C :</span>
+                        <span
+                          className={`font-bold ${
+                            tempProfile.atMinus15.ecoEur >= 0
+                              ? 'text-emerald-700'
+                              : 'text-red-700'
+                          }`}
+                        >
+                          {frNum(tempProfile.atMinus15.ecoEur, 2, true)} €
+                          {tempProfile.atMinus15.copEst !== null
+                            ? ` (${frNum(tempProfile.atMinus15.copEst, 1)})`
+                            : ''}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <TempProfileChart analysis={tempProfile} />
+              </div>
+            )}
           </motion.div>
         )}
 

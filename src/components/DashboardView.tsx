@@ -91,9 +91,11 @@ export function DashboardView({
   const [selectedYm, setSelectedYm] = useState<string>(() =>
     monthOptions.length ? monthOptions[0].ym : '2026-11'
   );
+  const userPickedMonthRef = React.useRef(false);
 
   React.useEffect(() => {
-    if (monthOptions.length && !monthOptions.some((o) => o.ym === selectedYm)) {
+    if (!monthOptions.length) return;
+    if (!userPickedMonthRef.current || !monthOptions.some((o) => o.ym === selectedYm)) {
       setSelectedYm(monthOptions[0].ym);
     }
   }, [monthOptions, selectedYm]);
@@ -119,6 +121,11 @@ export function DashboardView({
     () => analyzePeriodBudget(model, reference, goalPeriod, selectedYm),
     [model, reference, goalPeriod, selectedYm]
   );
+
+  const secondaryEuroTarget = useMemo(() => {
+    if (goalMetric !== 'edf_eur' || budgetAnalysis.n1FullPeriodEur === null) return null;
+    return Math.round(budgetAnalysis.n1FullPeriodEur);
+  }, [goalMetric, budgetAnalysis.n1FullPeriodEur]);
 
   const periodStats = useMemo(() => {
     const scopeDays =
@@ -503,7 +510,10 @@ export function DashboardView({
             {goalPeriod === 'monthly' && monthOptions.length > 0 && (
               <select
                 value={selectedYm}
-                onChange={(ev) => setSelectedYm(ev.target.value)}
+                onChange={(ev) => {
+                  userPickedMonthRef.current = true;
+                  setSelectedYm(ev.target.value);
+                }}
                 aria-label="Mois de référence"
                 className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-mono-num font-medium text-slate-800 focus:border-teal-700 focus:outline-none"
               >
@@ -545,6 +555,8 @@ export function DashboardView({
             <ConsumptionGauge
               actual={activeActual}
               target={activeTarget}
+              secondaryTarget={secondaryEuroTarget}
+              secondaryLabel="N-1"
               unit={METRIC_META[goalMetric].unit}
               label={METRIC_META[goalMetric].label}
               periodLabel={periodStats.periodLabel}
@@ -635,27 +647,54 @@ export function DashboardView({
                   </button>
                 </div>
 
-                {goalMetric === 'edf_eur' && budgetAnalysis.recommendedBudgetEur !== null && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="text-slate-500 font-mono-num">
-                      Repère N-1 −{frNum(k.obj_pct * 100, 0)} % :{' '}
-                      <strong className="text-slate-800">
-                        {frNum(budgetAnalysis.recommendedBudgetEur, 0)} €
-                      </strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const rec = budgetAnalysis.recommendedBudgetEur!;
-                        setTargetInput(String(rec));
-                        saveTargetValue(rec);
-                      }}
-                      className="font-medium text-teal-700 hover:text-teal-800 underline underline-offset-2"
-                    >
-                      Appliquer ce plafond
-                    </button>
-                  </div>
-                )}
+                {goalMetric === 'edf_eur' &&
+                  (budgetAnalysis.recommendedBudgetEur !== null ||
+                    secondaryEuroTarget !== null) && (
+                    <div className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5 text-xs space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium text-slate-700">
+                          Double plafond ({periodStats.periodLabel})
+                        </span>
+                        {budgetAnalysis.recommendedBudgetEur !== null &&
+                          Math.round(activeTarget) !==
+                            budgetAnalysis.recommendedBudgetEur && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const rec = budgetAnalysis.recommendedBudgetEur!;
+                                setTargetInput(String(rec));
+                                saveTargetValue(rec);
+                              }}
+                              className="font-medium text-teal-700 hover:text-teal-800 underline underline-offset-2"
+                            >
+                              Appliquer {frNum(budgetAnalysis.recommendedBudgetEur, 0)} € (−{frNum(k.obj_pct * 100, 0)} %)
+                            </button>
+                          )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 font-mono-num">
+                        <div className="rounded-md bg-white border border-slate-200/70 px-2.5 py-1.5">
+                          <div className="text-[10px] text-slate-500">
+                            Plafond 1 · Objectif (−{frNum(k.obj_pct * 100, 0)} %)
+                          </div>
+                          <div className="font-semibold text-emerald-700">
+                            {budgetAnalysis.recommendedBudgetEur !== null
+                              ? `${frNum(budgetAnalysis.recommendedBudgetEur, 0)} €`
+                              : `${frNum(activeTarget, 0)} €`}
+                          </div>
+                        </div>
+                        <div className="rounded-md bg-white border border-slate-200/70 px-2.5 py-1.5">
+                          <div className="text-[10px] text-slate-500">
+                            Plafond 2 · Réf. N-1 (100 %)
+                          </div>
+                          <div className="font-semibold text-slate-900">
+                            {secondaryEuroTarget !== null
+                              ? `${frNum(secondaryEuroTarget, 0)} €`
+                              : '–'}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                 {goalPeriod === 'monthly' && (
                   <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
@@ -803,14 +842,29 @@ export function DashboardView({
                 const meta = METRIC_META[m];
                 const act = periodStats[m].actual;
                 const tgt = getTarget(goalPeriod, m, selectedYm);
+                const secTgt =
+                  m === 'edf_eur' && budgetAnalysis.n1FullPeriodEur !== null
+                    ? Math.round(budgetAnalysis.n1FullPeriodEur)
+                    : null;
+                const hasSec = secTgt !== null && secTgt > 0 && Math.abs(secTgt - tgt) >= 1;
+                const scaleMax = hasSec ? Math.max(tgt, secTgt!) : tgt;
                 const ratio = tgt > 0 ? act / tgt : 0;
-                const pct = Math.min(100, Math.max(0, ratio * 100));
-                const barColor =
-                  ratio > 1
+                const pct = scaleMax > 0 ? Math.min(100, Math.max(0, (act / scaleMax) * 100)) : 0;
+                const markerPct =
+                  hasSec && scaleMax > 0
+                    ? Math.min(100, Math.max(0, (Math.min(tgt, secTgt!) / scaleMax) * 100))
+                    : null;
+                const barColor = hasSec
+                  ? act > Math.max(tgt, secTgt!)
                     ? 'bg-red-600'
-                    : ratio >= 0.8
+                    : act > Math.min(tgt, secTgt!)
                     ? 'bg-amber-500'
-                    : 'bg-emerald-600';
+                    : 'bg-emerald-600'
+                  : ratio > 1
+                  ? 'bg-red-600'
+                  : ratio >= 0.8
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-600';
                 const isSelected = goalMetric === m;
 
                 return (
@@ -830,17 +884,25 @@ export function DashboardView({
                         <strong className="text-slate-900">
                           {frNum(act, m === 'edf_eur' ? 2 : 0)}
                         </strong>{' '}
-                        / {frNum(tgt, 0)} {meta.unit}{' '}
+                        / {frNum(tgt, 0)} {meta.unit}
+                        {hasSec ? ` · N-1 ${frNum(secTgt!, 0)} ${meta.unit}` : ''}{' '}
                         <span className="text-slate-500">({frNum(ratio * 100, 0)} %)</span>
                       </span>
                     </div>
-                    <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                    <div className="relative h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
                       <motion.div
                         className={`h-full origin-left ${barColor}`}
                         initial={{ scaleX: 0 }}
                         animate={{ scaleX: pct / 100 }}
                         transition={{ duration: 0.38, ease: [0.16, 1, 0.3, 1] }}
                       />
+                      {markerPct !== null && markerPct > 2 && markerPct < 98 && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-0 bottom-0 w-0.5 bg-slate-700/80"
+                          style={{ left: `${markerPct}%` }}
+                        />
+                      )}
                     </div>
                   </button>
                 );
@@ -1131,6 +1193,8 @@ export function DashboardView({
           <ConsumptionGauge
             actual={activeActual}
             target={activeTarget}
+            secondaryTarget={secondaryEuroTarget}
+            secondaryLabel="N-1"
             unit={METRIC_META[goalMetric].unit}
             label={METRIC_META[goalMetric].label}
             periodLabel={periodStats.periodLabel}

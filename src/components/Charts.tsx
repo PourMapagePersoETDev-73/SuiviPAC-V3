@@ -1415,6 +1415,8 @@ export function CopChart({ model }: { model: PacModel }) {
 export function ConsumptionGauge({
   actual,
   target,
+  secondaryTarget,
+  secondaryLabel = 'N-1',
   unit,
   label,
   periodLabel,
@@ -1425,6 +1427,8 @@ export function ConsumptionGauge({
 }: {
   actual: number;
   target: number;
+  secondaryTarget?: number | null;
+  secondaryLabel?: string;
   unit: string;
   label: string;
   periodLabel: string;
@@ -1435,12 +1439,32 @@ export function ConsumptionGauge({
 }) {
   const expanded = useChartExpanded();
   const safeTarget = target > 0 ? target : 1;
-  const rawRatio = actual / safeTarget;
-  const clampedFrac = Math.max(0, Math.min(1, rawRatio));
-  const pct = rawRatio * 100;
+  const hasSecondary =
+    secondaryTarget !== null &&
+    secondaryTarget !== undefined &&
+    Number.isFinite(secondaryTarget) &&
+    secondaryTarget > 0 &&
+    Math.abs(secondaryTarget - safeTarget) >= 1;
 
-  const status: 'ok' | 'warn' | 'over' =
-    rawRatio > 1 ? 'over' : rawRatio >= 0.8 ? 'warn' : 'ok';
+  const lowCap = hasSecondary ? Math.min(safeTarget, secondaryTarget!) : safeTarget;
+  const highCap = hasSecondary ? Math.max(safeTarget, secondaryTarget!) : safeTarget;
+  const scaleMax = highCap;
+
+  const rawRatio = actual / safeTarget;
+  const pct = rawRatio * 100;
+  const clampedFrac = Math.max(0, Math.min(1, actual / scaleMax));
+
+  const status: 'ok' | 'warn' | 'over' = hasSecondary
+    ? actual > highCap
+      ? 'over'
+      : actual > lowCap
+      ? 'warn'
+      : 'ok'
+    : rawRatio > 1
+    ? 'over'
+    : rawRatio >= 0.8
+    ? 'warn'
+    : 'ok';
 
   const strokeColor =
     status === 'over'
@@ -1449,12 +1473,23 @@ export function ConsumptionGauge({
       ? COLORS.warn
       : COLORS.good;
 
-  const statusText =
-    status === 'over'
-      ? 'Objectif dépassé'
-      : status === 'warn'
-      ? 'Proche du plafond'
-      : 'Dans l’objectif';
+  const statusText = hasSecondary
+    ? secondaryTarget! > safeTarget
+      ? actual > secondaryTarget!
+        ? `Plafond ${secondaryLabel} dépassé (${frNum((actual / secondaryTarget!) * 100, 0)} %)`
+        : actual > safeTarget
+        ? `Objectif ${frNum(safeTarget, 0)} ${unit} dépassé · sous ${secondaryLabel}`
+        : `Dans l’objectif (${frNum(pct, 1)} %)`
+      : actual > safeTarget
+      ? `Objectif dépassé (${frNum(pct, 1)} %)`
+      : actual > secondaryTarget!
+      ? `${secondaryLabel} dépassé · sous objectif`
+      : `Sous ${secondaryLabel} (${frNum((actual / secondaryTarget!) * 100, 1)} %)`
+    : status === 'over'
+    ? `Objectif dépassé (${frNum(pct, 1)} %)`
+    : status === 'warn'
+    ? `Proche du plafond (${frNum(pct, 1)} %)`
+    : `Dans l’objectif (${frNum(pct, 1)} %)`;
 
   const statusClass =
     status === 'over'
@@ -1463,9 +1498,9 @@ export function ConsumptionGauge({
       ? 'text-amber-700'
       : 'text-emerald-700';
 
-  const r = 92;
-  const cx = 140;
-  const cy = 122;
+  const r = 90;
+  const cx = 150;
+  const cy = 128;
   const circ = Math.PI * r;
   const dashOffset = circ * (1 - clampedFrac);
 
@@ -1478,11 +1513,19 @@ export function ConsumptionGauge({
     };
   };
 
-  const marker80In = ptAt(0.8, r - 11);
-  const marker80Out = ptAt(0.8, r + 11);
+  const markerFrac = hasSecondary ? lowCap / scaleMax : 0.8;
+  const markerIn = ptAt(markerFrac, r - 11);
+  const markerOut = ptAt(markerFrac, r + 11);
+  const markerLbl = ptAt(markerFrac, r + 20);
+  const markerAnchor: 'start' | 'middle' | 'end' =
+    markerFrac < 0.36 ? 'end' : markerFrac > 0.64 ? 'start' : 'middle';
+
+  const warnStart = ptAt(markerFrac, r);
+  const warnEnd = ptAt(1, r);
 
   const decimals = unit === '€' ? 2 : 1;
-  const remaining = target - actual;
+  const remaining = safeTarget - actual;
+  const remainingSecondary = hasSecondary ? secondaryTarget! - actual : null;
   const dailyAvg = daysCount > 0 ? actual / daysCount : null;
   const projected =
     projectedOverride !== undefined
@@ -1490,6 +1533,15 @@ export function ConsumptionGauge({
       : dailyAvg !== null && totalPeriodDays > 0
       ? dailyAvg * totalPeriodDays
       : null;
+
+  const projColorClass =
+    projected === null
+      ? 'text-slate-900'
+      : projected > highCap
+      ? 'text-red-700'
+      : hasSecondary && projected > lowCap
+      ? 'text-amber-700'
+      : 'text-slate-900';
 
   return (
     <div
@@ -1504,15 +1556,15 @@ export function ConsumptionGauge({
           {label} · {periodLabel}
         </div>
         <div className={`mt-0.5 text-xs font-semibold ${statusClass}`}>
-          {statusText} ({frNum(pct, 1)} %)
+          {statusText}
         </div>
       </div>
 
       <svg
-        viewBox="0 0 280 154"
-        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full max-w-[300px] h-[168px]'}
+        viewBox="0 0 300 166"
+        className={expanded ? 'w-full flex-1 min-h-0' : 'w-full max-w-[320px] h-[178px]'}
       >
-        {/* Track */}
+        {/* Base Track */}
         <path
           d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
           fill="none"
@@ -1520,6 +1572,18 @@ export function ConsumptionGauge({
           strokeWidth={18}
           strokeLinecap="round"
         />
+
+        {/* Amber buffer zone between lowCap and highCap when double ceiling is active */}
+        {hasSecondary && markerFrac < 0.99 && (
+          <path
+            d={`M ${warnStart.x} ${warnStart.y} A ${r} ${r} 0 0 1 ${warnEnd.x} ${warnEnd.y}`}
+            fill="none"
+            stroke={COLORS.warn}
+            strokeOpacity={0.22}
+            strokeWidth={18}
+            strokeLinecap="butt"
+          />
+        )}
 
         {/* Progress arc */}
         <motion.path
@@ -1534,16 +1598,30 @@ export function ConsumptionGauge({
           transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
         />
 
-        {/* 80% warning tick */}
+        {/* Threshold tick (primary ceiling when double ceiling, else 80% warning tick) */}
         <line
-          x1={marker80In.x}
-          y1={marker80In.y}
-          x2={marker80Out.x}
-          y2={marker80Out.y}
-          stroke={COLORS.faint}
-          strokeWidth={1.5}
-          strokeDasharray="2 2"
+          x1={markerIn.x}
+          y1={markerIn.y}
+          x2={markerOut.x}
+          y2={markerOut.y}
+          stroke={hasSecondary ? COLORS.navy : COLORS.faint}
+          strokeWidth={hasSecondary ? 2.2 : 1.5}
+          strokeDasharray={hasSecondary ? undefined : '2 2'}
         />
+
+        {hasSecondary && (
+          <text
+            x={markerLbl.x}
+            y={Math.min(markerLbl.y, cy - 12)}
+            textAnchor={markerAnchor}
+            fontSize={10.5}
+            fontWeight={600}
+            fill={COLORS.navy}
+            className="font-mono-num"
+          >
+            {frNum(lowCap, 0)} {unit}
+          </text>
+        )}
 
         {/* Current value marker dot sweeping along the arc */}
         <motion.g
@@ -1565,7 +1643,7 @@ export function ConsumptionGauge({
         {/* Center figures */}
         <text
           x={cx}
-          y={cy - 22}
+          y={hasSecondary ? cy - 26 : cy - 22}
           textAnchor="middle"
           fontSize={24}
           fontWeight={700}
@@ -1576,24 +1654,38 @@ export function ConsumptionGauge({
         </text>
         <text
           x={cx}
-          y={cy + 2}
+          y={hasSecondary ? cy - 4 : cy + 2}
           textAnchor="middle"
-          fontSize={12}
+          fontSize={11.5}
           fill={COLORS.axisText}
           className="font-mono-num"
         >
-          sur {frNum(target, 0)} {unit} ({frNum(pct, 0)} %)
+          sur {frNum(safeTarget, 0)} {unit} ({frNum(pct, 0)} %)
         </text>
+        {hasSecondary && (
+          <text
+            x={cx}
+            y={cy + 12}
+            textAnchor="middle"
+            fontSize={10}
+            fill={COLORS.faint}
+            className="font-mono-num"
+          >
+            plafond {secondaryLabel} : {frNum(secondaryTarget!, 0)} {unit}
+          </text>
+        )}
 
         {/* Scale labels */}
         <text x={cx - r} y={cy + 22} textAnchor="middle" fontSize={10} fill={COLORS.faint} className="font-mono-num">
           0
         </text>
-        <text x={cx} y={cy - r - 14} textAnchor="middle" fontSize={10} fill={COLORS.faint} className="font-mono-num">
-          50 %
-        </text>
+        {!hasSecondary && (
+          <text x={cx} y={cy - r - 14} textAnchor="middle" fontSize={10} fill={COLORS.faint} className="font-mono-num">
+            50 %
+          </text>
+        )}
         <text x={cx + r} y={cy + 22} textAnchor="middle" fontSize={10} fill={COLORS.faint} className="font-mono-num">
-          {frNum(target, 0)} {unit}
+          {frNum(highCap, 0)} {unit}
         </text>
       </svg>
 
@@ -1601,7 +1693,11 @@ export function ConsumptionGauge({
       <div className="w-full grid grid-cols-3 gap-2 pt-3 border-t border-slate-100 text-center">
         <div>
           <div className="text-[11px] text-slate-500">
-            {remaining >= 0 ? 'Marge restante' : 'Dépassement'}
+            {remaining >= 0
+              ? hasSecondary
+                ? `Marge (${frNum(safeTarget, 0)} ${unit})`
+                : 'Marge restante'
+              : 'Dépassement'}
           </div>
           <div
             className={`mt-0.5 text-sm font-semibold font-mono-num ${
@@ -1612,6 +1708,14 @@ export function ConsumptionGauge({
               ? `${frNum(remaining, decimals)} ${unit}`
               : `+${frNum(Math.abs(remaining), decimals)} ${unit}`}
           </div>
+          {remainingSecondary !== null && (
+            <div className="mt-0.5 text-[10px] font-mono-num text-slate-500">
+              {secondaryLabel} :{' '}
+              {remainingSecondary >= 0
+                ? `${frNum(remainingSecondary, decimals)} ${unit}`
+                : `+${frNum(Math.abs(remainingSecondary), decimals)} ${unit}`}
+            </div>
+          )}
         </div>
         <div>
           <div className="text-[11px] text-slate-500">Moyenne / jour</div>
@@ -1623,13 +1727,7 @@ export function ConsumptionGauge({
           <div className="text-[11px] text-slate-500">
             {projectionLabel || 'Projection période'}
           </div>
-          <div
-            className={`mt-0.5 text-sm font-semibold font-mono-num ${
-              projected !== null && projected > target
-                ? 'text-red-700'
-                : 'text-slate-900'
-            }`}
-          >
+          <div className={`mt-0.5 text-sm font-semibold font-mono-num ${projColorClass}`}>
             {projected !== null ? `${frNum(projected, 0)} ${unit}` : '–'}
           </div>
         </div>

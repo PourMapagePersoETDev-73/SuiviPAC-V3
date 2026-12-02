@@ -64,7 +64,7 @@ import {
 } from './lib/pacCloudSync';
 import { isStandalonePWA } from './hooks/usePWA';
 import { AuthGate } from './components/AuthGate';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAStatus';
+import { AppUpdateButton, OfflineIndicator, PWAInstallButton } from './components/PWAStatus';
 import { DailyEntryView } from './components/DailyEntryView';
 import { DashboardView } from './components/DashboardView';
 import { JournalView } from './components/JournalView';
@@ -636,13 +636,14 @@ export default function App() {
         <aside className="hidden lg:flex lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto w-64 shrink-0 flex-col border-r border-slate-200 bg-white">
           <div className="px-6 py-5 border-b border-slate-100">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-baseline gap-2 whitespace-nowrap">
+              <div className="flex items-center gap-2 whitespace-nowrap">
                 <span className="font-display text-lg font-bold tracking-tight text-slate-900">
                   Suivi PAC
                 </span>
                 <span className="text-xs font-mono-num font-semibold text-slate-400">
                   {APP_VERSION}
                 </span>
+                <AppUpdateButton />
               </div>
               {isWebReadOnly && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700">
@@ -727,13 +728,14 @@ export default function App() {
           />
           <div className="relative z-10 w-64 max-w-[80vw] bg-white h-full flex flex-col border-r border-slate-200">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-baseline gap-2">
+              <div className="flex items-center gap-2">
                 <span className="font-display text-base font-bold text-slate-900">
                   Suivi PAC
                 </span>
                 <span className="text-[11px] font-mono-num font-semibold text-slate-400">
                   {APP_VERSION}
                 </span>
+                <AppUpdateButton />
               </div>
               <button
                 type="button"
@@ -805,9 +807,10 @@ export default function App() {
               <span
                 className={`${
                   displayMode === 'android' ? '' : 'lg:hidden'
-                } font-display font-bold text-slate-900 whitespace-nowrap`}
+                } inline-flex items-center gap-1.5 font-display font-bold text-slate-900 whitespace-nowrap`}
               >
-                Suivi PAC · {APP_VERSION}
+                <span>Suivi PAC · {APP_VERSION}</span>
+                <AppUpdateButton compact />
               </span>
               <span
                 className={`${
