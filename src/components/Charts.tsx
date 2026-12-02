@@ -1,4 +1,4 @@
-import React, { useContext, useState } from 'react';
+import React, { useContext, useId, useState } from 'react';
 import { motion } from 'motion/react';
 import { ComputedDay, PacModel } from '../types/pac';
 import {
@@ -1438,6 +1438,7 @@ export function ConsumptionGauge({
   projectionLabel?: string | null;
 }) {
   const expanded = useChartExpanded();
+  const warnClipId = useId();
   const safeTarget = target > 0 ? target : 1;
   const hasSecondary =
     secondaryTarget !== null &&
@@ -1520,8 +1521,9 @@ export function ConsumptionGauge({
   const markerAnchor: 'start' | 'middle' | 'end' =
     markerFrac < 0.36 ? 'end' : markerFrac > 0.64 ? 'start' : 'middle';
 
-  const warnStart = ptAt(markerFrac, r);
-  const warnEnd = ptAt(1, r);
+  const clipR = 220;
+  const clipStart = ptAt(markerFrac, clipR);
+  const clipEndX = cx + clipR;
 
   const decimals = unit === '€' ? 2 : 1;
   const remaining = safeTarget - actual;
@@ -1564,6 +1566,16 @@ export function ConsumptionGauge({
         viewBox="0 0 300 166"
         className={expanded ? 'w-full flex-1 min-h-0' : 'w-full max-w-[320px] h-[178px]'}
       >
+        {hasSecondary && markerFrac < 0.99 && (
+          <defs>
+            <clipPath id={warnClipId}>
+              <path
+                d={`M ${cx} ${cy} L ${clipStart.x} ${clipStart.y} A ${clipR} ${clipR} 0 0 1 ${clipEndX} ${cy} L ${clipEndX} ${cy + 30} L ${cx} ${cy + 30} Z`}
+              />
+            </clipPath>
+          </defs>
+        )}
+
         {/* Base Track */}
         <path
           d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
@@ -1573,15 +1585,16 @@ export function ConsumptionGauge({
           strokeLinecap="round"
         />
 
-        {/* Amber buffer zone between lowCap and highCap when double ceiling is active */}
+        {/* Amber buffer zone between lowCap and highCap with matching rounded right endcap */}
         {hasSecondary && markerFrac < 0.99 && (
           <path
-            d={`M ${warnStart.x} ${warnStart.y} A ${r} ${r} 0 0 1 ${warnEnd.x} ${warnEnd.y}`}
+            d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
             fill="none"
             stroke={COLORS.warn}
             strokeOpacity={0.22}
             strokeWidth={18}
-            strokeLinecap="butt"
+            strokeLinecap="round"
+            clipPath={`url(#${warnClipId})`}
           />
         )}
 
